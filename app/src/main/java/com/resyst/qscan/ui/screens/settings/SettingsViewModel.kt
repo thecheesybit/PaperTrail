@@ -3,6 +3,8 @@ package com.resyst.qscan.ui.screens.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.resyst.qscan.domain.repository.QScanRepository
+import com.resyst.qscan.update.UpdateUiState
+import com.resyst.qscan.update.Updater
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -42,6 +44,25 @@ class SettingsViewModel(
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = true
         )
+
+    val updateState: StateFlow<UpdateUiState> = Updater.state
+
+    val autoUpdateCheck: StateFlow<Boolean> = Updater.autoCheckEnabled
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = true
+        )
+
+    /** Persists whether PaperTrail checks for updates automatically. */
+    fun setAutoUpdateCheck(enabled: Boolean) {
+        viewModelScope.launch { Updater.setAutoCheck(enabled) }
+    }
+
+    /** Forced (unthrottled) update check; the result shows in [updateState] and the update dialog. */
+    fun checkForUpdates() {
+        viewModelScope.launch { Updater.check(force = true) }
+    }
 
     /** Persists the user's dark theme preference. */
     fun setDarkTheme(isDark: Boolean) {

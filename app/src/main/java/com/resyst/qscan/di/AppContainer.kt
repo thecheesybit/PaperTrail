@@ -3,6 +3,8 @@ package com.resyst.qscan.di
 import android.content.Context
 import com.resyst.qscan.data.imaging.DiagramDetector
 import com.resyst.qscan.data.imaging.DocumentCropDetector
+import com.resyst.qscan.data.imaging.GalleryImporter
+import com.resyst.qscan.data.imaging.ImageCompressor
 import com.resyst.qscan.data.imaging.ImageEnhancer
 import com.resyst.qscan.data.imaging.ImageQualityAnalyzer
 import com.resyst.qscan.data.local.db.QScanDatabase
@@ -63,5 +65,17 @@ class AppContainer(context: Context) {
         imageEnhancer = imageEnhancer,
         ocrEngine = ocrEngine,
         coordinator = pageProcessingCoordinator
+    )
+
+    val imageCompressor = ImageCompressor()
+
+    /** Builds a [GalleryImporter] bound to the application context's ContentResolver. */
+    fun createGalleryImporter(): GalleryImporter = GalleryImporter(
+        contentResolver = appContext.contentResolver,
+        fileManager = fileManager,
+        compressor = imageCompressor,
+        cropDetector = documentCropDetector,
+        qualityAnalyzer = imageQualityAnalyzer,
+        repository = repository
     )
 }

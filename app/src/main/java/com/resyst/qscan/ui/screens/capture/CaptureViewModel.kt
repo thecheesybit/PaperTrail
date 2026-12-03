@@ -8,6 +8,8 @@ import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.resyst.qscan.data.imaging.DocumentCropDetector
+import com.resyst.qscan.data.imaging.GalleryImporter
+import com.resyst.qscan.data.imaging.ImageCompressor
 import com.resyst.qscan.data.imaging.ImageQualityAnalyzer
 import com.resyst.qscan.data.local.storage.ProjectFileManager
 import com.resyst.qscan.domain.model.CropQuad
@@ -17,6 +19,9 @@ import com.resyst.qscan.domain.model.QuestionPage
 import com.resyst.qscan.domain.model.QuestionType
 import com.resyst.qscan.domain.model.RelightFilter
 import com.resyst.qscan.domain.repository.QScanRepository
+import com.resyst.qscan.ui.components.GalleryImportRunner
+import android.net.Uri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -81,8 +86,48 @@ class CaptureViewModel(
     private val repository: QScanRepository,
     private val fileManager: ProjectFileManager,
     private val cropDetector: DocumentCropDetector,
-    private val qualityAnalyzer: ImageQualityAnalyzer
+    private val qualityAnalyzer: ImageQualityAnalyzer,
+    private val imageCompressor: ImageCompressor,
+    galleryImporter: GalleryImporter
 ) : ViewModel() {
+
+    private val importRunner = GalleryImportRunner(galleryImporter, viewModelScope)
+
+    /** Progress / result state of the current gallery import. */
+    val galleryImportState = importRunner.state
+
+    /** Clears the import result banner. */
+    fun dismissGalleryImport() = importRunner.dismiss()
+
+    /**
+     * Imports photos picked in the gallery in selection order. In retake mode ([replacePageId]
+     * set) the single picked photo replaces that page and [onReplaceDone] is invoked.
+     */
+    fun importFromGallery(uris: List<Uri>, onReplaceDone: () -> Unit = {}) {
+        if (_activeDropdownPageId.value != null || dropdownForPageId != null) return
+        val replacing = replacePageId != null
+        importRunner.start(
+            projectId = projectId,
+            uris = if (replacing) uris.take(1) else uris,
+            replacePageId = replacePageId,
+            dedupEnabled = !replacing && dedupGuardEnabled.value
+        ) { summary ->
+            if (replacing && summary.imported > 0) onReplaceDone()
+        }
+    }
+
+    /** Compresses a camera shot in place; keeps the original when compression fails. */
+    private suspend fun compressShotInPlace(rawFile: File) {
+        withContext(Dispatchers.IO) {
+            try {
+                imageCompressor.compress(rawFile, rawFile)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "Camera shot compression failed; keeping original", t)
+            }
+        }
+    }
 
     val project: StateFlow<Project?> = repository.observeProject(projectId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -285,6 +330,9 @@ class CaptureViewModel(
             _isDecodingShot.value = true
             _errorMessage.value = null
             try {
+                if (_activeDropdownPageId.value == null && dropdownForPageId == null) {
+                    compressShotInPlace(rawFile)
+                }
                 val (previewBitmap, quad, metrics) = withContext(Dispatchers.Default) {
                     val bitmap = decodePreviewBitmap(rawFile, MAX_PREVIEW_DIM)
                     val detectedQuad = cropDetector.detectQuad(bitmap)
@@ -383,6 +431,7 @@ class CaptureViewModel(
             }
 
             try {
+                compressShotInPlace(rawFile)
                 val bitmap = decodePreviewBitmap(rawFile, MAX_PREVIEW_DIM)
                 val (quad, metrics) = try {
                     val detected = cropDetector.detectQuad(bitmap)

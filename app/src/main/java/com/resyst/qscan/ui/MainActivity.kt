@@ -15,6 +15,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.resyst.qscan.QScanApp
 import com.resyst.qscan.ui.navigation.QScanNavHost
 import com.resyst.qscan.ui.theme.QScanTheme
+import com.resyst.qscan.update.UpdateDialogHost
+import com.resyst.qscan.update.Updater
 
 /**
  * Single-activity Compose entry point for QScan, observing persisted theme preference
@@ -53,7 +55,18 @@ class MainActivity : ComponentActivity() {
                     container = container,
                     isTablet = isTablet
                 )
+                UpdateDialogHost()
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Updater.onResume()
+    }
+
+    override fun onPause() {
+        Updater.onPause()
+        super.onPause()
     }
 }

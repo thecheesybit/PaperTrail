@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.ArrowDropDownCircle
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.CameraAlt
@@ -81,7 +82,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import coil.compose.AsyncImage
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import com.resyst.qscan.data.imaging.GalleryImporter
 import com.resyst.qscan.di.AppContainer
+import com.resyst.qscan.ui.components.GalleryImportState
+import com.resyst.qscan.ui.components.GalleryImportStatusCard
 import com.resyst.qscan.domain.model.ProcessingMode
 import com.resyst.qscan.domain.model.QuestionPage
 import com.resyst.qscan.domain.model.QuestionType
@@ -109,7 +116,8 @@ fun ProjectReviewScreen(
             initializer {
                 ProjectReviewViewModel(
                     projectId = projectId,
-                    repository = container.repository
+                    repository = container.repository,
+                    galleryImporter = container.createGalleryImporter()
                 )
             }
         }
@@ -119,6 +127,17 @@ fun ProjectReviewScreen(
     val pages by viewModel.pages.collectAsStateWithLifecycle()
     val isGenerating by viewModel.isGenerating.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
+    val galleryImportState by viewModel.galleryImportState.collectAsStateWithLifecycle()
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(GalleryImporter.MAX_ITEMS)
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.importFromGallery(uris)
+    }
+    val launchGalleryPicker: () -> Unit = {
+        galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+    val isImporting = galleryImportState is GalleryImportState.Running
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(errorMessage) {
@@ -222,18 +241,29 @@ fun ProjectReviewScreen(
             }
         },
         bottomBar = {
-            ProjectReviewBottomBar(
-                canGenerate = pages.isNotEmpty() && !isGenerating,
-                isGenerating = isGenerating,
-                pendingCount = pendingCount,
-                onAddQuestion = { onCaptureMore(projectId) },
-                onGeneratePdf = { viewModel.generatePdf(onPdfGenerated) }
-            )
+            Column {
+                GalleryImportStatusCard(
+                    state = galleryImportState,
+                    onDismiss = viewModel::dismissGalleryImport,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+                ProjectReviewBottomBar(
+                    canGenerate = pages.isNotEmpty() && !isGenerating,
+                    isGenerating = isGenerating,
+                    pendingCount = pendingCount,
+                    isImporting = isImporting,
+                    onAddQuestion = { onCaptureMore(projectId) },
+                    onAddFromGallery = launchGalleryPicker,
+                    onGeneratePdf = { viewModel.generatePdf(onPdfGenerated) }
+                )
+            }
         }
     ) { innerPadding ->
         if (pages.isEmpty()) {
             EmptyProjectPagesState(
                 onAddQuestion = { onCaptureMore(projectId) },
+                onAddFromGallery = launchGalleryPicker,
+                isImporting = isImporting,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -908,7 +938,9 @@ private fun ProjectReviewBottomBar(
     canGenerate: Boolean,
     isGenerating: Boolean,
     pendingCount: Int,
+    isImporting: Boolean,
     onAddQuestion: () -> Unit,
+    onAddFromGallery: () -> Unit,
     onGeneratePdf: () -> Unit
 ) {
     Surface(
@@ -942,6 +974,19 @@ private fun ProjectReviewBottomBar(
                     maxLines = 1,
                     softWrap = false,
                     style = MaterialTheme.typography.labelLarge
+                )
+            }
+
+            OutlinedButton(
+                onClick = onAddFromGallery,
+                enabled = !isImporting,
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PhotoLibrary,
+                    contentDescription = "Add from gallery",
+                    modifier = Modifier.size(20.dp)
                 )
             }
 
@@ -1003,6 +1048,8 @@ private fun ProjectReviewBottomBar(
 @Composable
 private fun EmptyProjectPagesState(
     onAddQuestion: () -> Unit,
+    onAddFromGallery: () -> Unit,
+    isImporting: Boolean,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -1039,6 +1086,20 @@ private fun EmptyProjectPagesState(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text("Scan First Question")
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onAddFromGallery,
+            enabled = !isImporting,
+            shape = CircleShape
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PhotoLibrary,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Add from gallery")
         }
     }
 }

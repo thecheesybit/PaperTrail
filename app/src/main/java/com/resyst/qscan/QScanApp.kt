@@ -2,6 +2,7 @@ package com.resyst.qscan
 
 import android.app.Application
 import com.resyst.qscan.di.AppContainer
+import com.resyst.qscan.update.Updater
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 
 /**
@@ -17,6 +18,7 @@ class QScanApp : Application() {
     override fun onCreate() {
         super.onCreate()
         PDFBoxResourceLoader.init(applicationContext)
+        Updater.init(this)
         container = AppContainer(this)
         container.pageProcessingCoordinator.reprocessPendingOnLaunch()
     }

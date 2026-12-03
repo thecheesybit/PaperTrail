@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.view.OrientationEventListener
 import android.view.Surface
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.HourglassTop
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -112,8 +114,11 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import coil.compose.AsyncImage
 import com.resyst.qscan.data.imaging.AlignmentStatus
 import com.resyst.qscan.data.imaging.FrameGuidance
+import com.resyst.qscan.data.imaging.GalleryImporter
 import com.resyst.qscan.data.imaging.MoodleFrameAnalyzer
 import com.resyst.qscan.di.AppContainer
+import com.resyst.qscan.ui.components.GalleryImportState
+import com.resyst.qscan.ui.components.GalleryImportStatusCard
 import com.resyst.qscan.domain.model.CropQuad
 import com.resyst.qscan.domain.model.ProcessingMode
 import com.resyst.qscan.domain.model.QuestionPage
@@ -147,7 +152,9 @@ fun CaptureScreen(
                     repository = container.repository,
                     fileManager = container.fileManager,
                     cropDetector = container.documentCropDetector,
-                    qualityAnalyzer = container.imageQualityAnalyzer
+                    qualityAnalyzer = container.imageQualityAnalyzer,
+                    imageCompressor = container.imageCompressor,
+                    galleryImporter = container.createGalleryImporter()
                 )
             }
         }
@@ -169,6 +176,7 @@ fun CaptureScreen(
     val capturedBanner by viewModel.capturedBanner.collectAsStateWithLifecycle()
     val pendingDropdownPrompt by viewModel.pendingDropdownPrompt.collectAsStateWithLifecycle()
     val activeDropdownPageId by viewModel.activeDropdownPageId.collectAsStateWithLifecycle()
+    val galleryImportState by viewModel.galleryImportState.collectAsStateWithLifecycle()
 
     val effectiveDropdownId = activeDropdownPageId ?: dropdownForPageId
     val isDropdownMode = effectiveDropdownId != null
@@ -188,6 +196,22 @@ fun CaptureScreen(
         hasCameraPermission = granted
         permissionRequestedOnce = true
     }
+
+    // Photo Picker (no storage permission). Multi-pick keeps the user's selection order.
+    val multiPickLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(GalleryImporter.MAX_ITEMS)
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.importFromGallery(uris)
+    }
+    val singlePickLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importFromGallery(listOf(uri)) { onFinishedToProject(projectId) }
+        }
+    }
+    val imageOnlyRequest = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+    val isImporting = galleryImportState is GalleryImportState.Running
 
     LaunchedEffect(Unit) {
         if (!hasCameraPermission && !permissionRequestedOnce) {
@@ -395,7 +419,15 @@ fun CaptureScreen(
                         }
                     },
                     onReviewClick = { onFinishedToProject(projectId) },
-                    onBackClick = onBack
+                    onBackClick = onBack,
+                    galleryEnabled = !isDropdownMode && !isImporting && pendingCapture == null,
+                    onGalleryClick = {
+                        if (replacePageId != null) {
+                            singlePickLauncher.launch(imageOnlyRequest)
+                        } else {
+                            multiPickLauncher.launch(imageOnlyRequest)
+                        }
+                    }
                 )
 
                 AnimatedVisibility(
@@ -459,6 +491,15 @@ fun CaptureScreen(
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
+
+        GalleryImportStatusCard(
+            state = galleryImportState,
+            onDismiss = viewModel::dismissGalleryImport,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 190.dp)
+        )
 
         val activeError = errorMessage ?: cameraError
         if (activeError != null && pendingCapture == null) {
@@ -797,6 +838,8 @@ private fun CaptureTopOverlay(
     onToggleTorch: () -> Unit,
     onReviewClick: () -> Unit,
     onBackClick: () -> Unit,
+    galleryEnabled: Boolean,
+    onGalleryClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -866,6 +909,13 @@ private fun CaptureTopOverlay(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                IconButton(onClick = onGalleryClick, enabled = galleryEnabled) {
+                    Icon(
+                        imageVector = Icons.Rounded.PhotoLibrary,
+                        contentDescription = "Import from gallery",
+                        tint = if (galleryEnabled) Color.White else Color(0x66FFFFFF)
+                    )
+                }
                 if (hasFlash) {
                     IconButton(onClick = onToggleTorch) {
                         Icon(

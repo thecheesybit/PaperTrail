@@ -16,3 +16,9 @@
 -keep class com.resyst.qscan.data.local.db.** { *; }
 -keep class com.resyst.qscan.domain.model.** { *; }
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+
+# Self-updater: receivers/service/worker are instantiated by name from the manifest / WorkManager
+-keep class com.resyst.qscan.update.InstallReceiver { *; }
+-keep class com.resyst.qscan.update.PackageReplacedReceiver { *; }
+-keep class com.resyst.qscan.update.UpdateService { *; }
+-keep class com.resyst.qscan.update.UpdateCheckWorker { *; }

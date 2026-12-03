@@ -28,12 +28,14 @@ import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FilterNone
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -55,7 +57,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.resyst.qscan.di.AppContainer
+import com.resyst.qscan.BuildConfig
 import com.resyst.qscan.ui.components.QScanLogoMark
+import com.resyst.qscan.update.UpdatePhase
+import com.resyst.qscan.update.UpdateUiState
 
 /**
  * Dedicated Settings tab organizing Appearance, Smart Scanner guardrails,
@@ -77,6 +82,9 @@ fun SettingsScreen(
     val autoCaptureEnabled by viewModel.autoCaptureEnabled.collectAsStateWithLifecycle()
     val blurGuardEnabled by viewModel.blurGuardEnabled.collectAsStateWithLifecycle()
     val dedupGuardEnabled by viewModel.dedupGuardEnabled.collectAsStateWithLifecycle()
+
+    val autoUpdateCheck by viewModel.autoUpdateCheck.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     val layoutDirection = LocalLayoutDirection.current
     val uriHandler = LocalUriHandler.current
@@ -152,6 +160,52 @@ fun SettingsScreen(
                         subtitle = "Prevents capturing the same question twice",
                         checked = dedupGuardEnabled,
                         onCheckedChange = viewModel::setDedupGuardEnabled
+                    )
+                }
+
+                SettingsSection(title = "App updates") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = updateStatusText(updateState),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        OutlinedButton(
+                            onClick = viewModel::checkForUpdates,
+                            enabled = updateState.phase != UpdatePhase.CHECKING && !updateState.busy
+                        ) {
+                            Text("Check for updates")
+                        }
+                    }
+                    SettingsRowDivider()
+                    SettingsSwitchRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = "Automatically check for updates",
+                        subtitle = "Checks on launch and once a day in the background",
+                        checked = autoUpdateCheck,
+                        onCheckedChange = viewModel::setAutoUpdateCheck
                     )
                 }
 
@@ -319,4 +373,16 @@ private fun SettingsRowDivider() {
         thickness = 1.dp,
         color = MaterialTheme.colorScheme.outline
     )
+}
+
+private fun updateStatusText(state: UpdateUiState): String = when (state.phase) {
+    UpdatePhase.CHECKING -> "Checking for updates\u2026"
+    UpdatePhase.UP_TO_DATE -> "Up to date"
+    UpdatePhase.CHECK_FAILED -> "Couldn't check right now. Try again later."
+    UpdatePhase.AVAILABLE, UpdatePhase.NEEDS_PERMISSION, UpdatePhase.FAILED ->
+        state.manifest?.let { "Version ${it.versionName} is available" } ?: "Update available"
+    UpdatePhase.DOWNLOADING -> if (state.percent >= 0) "Downloading update ${state.percent}%" else "Downloading update\u2026"
+    UpdatePhase.VERIFYING -> "Verifying update\u2026"
+    UpdatePhase.INSTALLING -> "Installing update\u2026"
+    UpdatePhase.IDLE -> "Tap to check for a newer version"
 }

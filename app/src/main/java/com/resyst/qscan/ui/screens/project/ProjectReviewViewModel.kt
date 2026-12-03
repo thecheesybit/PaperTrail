@@ -1,16 +1,20 @@
 package com.resyst.qscan.ui.screens.project
 
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.resyst.qscan.data.imaging.GalleryImporter
 import com.resyst.qscan.domain.model.ProcessingMode
 import com.resyst.qscan.domain.model.Project
 import com.resyst.qscan.domain.model.QuestionPage
 import com.resyst.qscan.domain.repository.QScanRepository
+import com.resyst.qscan.ui.components.GalleryImportRunner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -20,8 +24,25 @@ import kotlinx.coroutines.launch
  */
 class ProjectReviewViewModel(
     private val projectId: String,
-    private val repository: QScanRepository
+    private val repository: QScanRepository,
+    galleryImporter: GalleryImporter
 ) : ViewModel() {
+
+    private val importRunner = GalleryImportRunner(galleryImporter, viewModelScope)
+
+    /** Progress / result state of the current gallery import. */
+    val galleryImportState = importRunner.state
+
+    /** Imports gallery photos, in selection order, as new pages of this project. */
+    fun importFromGallery(uris: List<Uri>) {
+        viewModelScope.launch {
+            val dedup = runCatching { repository.observeDedupGuardEnabled().first() }.getOrDefault(false)
+            importRunner.start(projectId = projectId, uris = uris, dedupEnabled = dedup)
+        }
+    }
+
+    /** Clears the import result banner. */
+    fun dismissGalleryImport() = importRunner.dismiss()
 
     val project: StateFlow<Project?> = repository.observeProject(projectId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
