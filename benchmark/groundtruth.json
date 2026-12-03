@@ -1,0 +1,675 @@
+{
+ "_comment": "Hand-transcribed reference for app/src/androidTest/assets/diag fixtures. 'allow' = text that may appear without penalty (table cells, widgets). 'optional' questions are not counted as missed. Punctuation and case are ignored by the scorer.",
+ "chrome": "Started on State Finished Completed on Time taken Question Complete Marked out of Tries remaining Select one Select one or more Check Dashboard My courses Activity examples Quizzes Demo Quiz with all standard Quiz Questions Preview Information Answer Not answered Answer saved Not yet answered Time left Hide Next page Previous page Finish attempt Flag question Clear my choice Quiz navigation",
+ "fixtures": {
+  "pdf_cet_anand_p1.jpg": [
+   {
+    "stem": "Consider three objects (Transaction IDs 112, 113 and 114) with two attributes (Customer score and Product value) each: Match the following with the most appropriate option:",
+    "options": [
+     "(2, 1) element of dissimilarity matrix 2.24",
+     "(3, 2) element of dissimilarity matrix 3.61",
+     "(3, 1) element of dissimilarity matrix 5.83"
+    ],
+    "allow": "Objects Customer score Product value 112 2 3 113 3 5 114 5 8"
+   },
+   {
+    "stem": "Consider the following confusion matrix: Match the following with the most appropriate option:",
+    "options": [
+     "Recall for class A None of these",
+     "Recall for class B None of these",
+     "Recall for class C None of these"
+    ],
+    "allow": "Predicted Class A B C Actual A 32 10 08 B 09 38 04 C 12 09 28"
+   }
+  ],
+  "pdf_cet_anand_p2.jpg": [
+   {
+    "stem": "Match the following with the most appropriate option:",
+    "options": [
+     "Accuracy Measures of correctly classified",
+     "F-measure Harmonic mean of Precision and Recall",
+     "Precision Measure of repeatability",
+     "Recall Measure of completeness"
+    ]
+   },
+   {
+    "stem": "Match the following with the most appropriate option.",
+    "options": [
+     "Perfect separation of data points of different classes Hard-margin SVM",
+     "Non-linearly separable Kernel",
+     "Outliers handling Soft-margin SVM"
+    ]
+   },
+   {
+    "stem": "Consider the following data having two features (height and weight of a person) The relationship between Height and Weight is",
+    "options": [
+     "None of these",
+     "Null",
+     "Negative",
+     "Positive"
+    ],
+    "allow": "Observations Height Weight 1 2 5 2 3 6 3 4 7 4 5 10 a b c d"
+   }
+  ],
+  "pdf_ehs_p1.jpg": [
+   {
+    "stem": "A leader is an individual who influences and guides others towards achieving individual goals or objectives.",
+    "options": [
+     "True",
+     "False"
+    ],
+    "allow": "1"
+   },
+   {
+    "stem": "Expectation management in negotiation is about expecting vigorously from the other party.",
+    "options": [
+     "True",
+     "False"
+    ]
+   },
+   {
+    "stem": "Affective empathy involves understanding others' experiences and emotions from a logical perspective.",
+    "options": [
+     "True",
+     "False"
+    ]
+   }
+  ],
+  "pdf_ehs_p2.jpg": [
+   {
+    "stem": "Norming is the first stage in group formation.",
+    "options": [
+     "True",
+     "False"
+    ]
+   },
+   {
+    "stem": "Forming is the first stage in group formation.",
+    "options": [
+     "True",
+     "False"
+    ]
+   },
+   {
+    "stem": "Mourning is the last stage is group formation.",
+    "options": [
+     "True",
+     "False"
+    ],
+    "accept": "gorup"
+   },
+   {
+    "stem": "Pareto rule is about 80/20 task prioritization.",
+    "options": [
+     "True",
+     "False"
+    ]
+   }
+  ],
+  "pdf_moodle_example_p1.jpg": [
+   {
+    "stem": "This is an example of a description question type - which is not so much a question as a description. It serves as a space to give an explanation of a point or to provide some resources such as image, video which might be used over several other questions. This quiz is about the history of Moodle. You will find it very useful to refer to http://docs.moodle.org/en/History",
+    "options": [],
+    "optional": true
+   },
+   {
+    "stem": "This is an example of a True/False question type. This picture represents the release of Moodle 2.1. True or false?",
+    "options": [
+     "True",
+     "False"
+    ]
+   },
+   {
+    "stem": "This is an example of a matching question type. Match the Moodle features to the versions they appeared in:",
+    "options": [
+     "Repositories made their début in...",
+     "Drag and drop of resources became standard in...",
+     "Group assignments appeared in...",
+     "Groupings first appeared in...",
+     "Responsive themes - such as CLEAN - became the future for Moodle themes in ...."
+    ],
+    "allow": "Choose debut"
+   }
+  ],
+  "pdf_moodle_example_p2.jpg": [
+   {
+    "stem": "This is an example of a multiple choice question with only one answer. When was Moodle 2.6 released?",
+    "options": [
+     "November 2013",
+     "May 2014",
+     "November 2010"
+    ],
+    "allow": "a b c"
+   },
+   {
+    "stem": "This is an example of a multiple choice question where there is more than one correct answer. Several of these statements are correct. Select the ones which are correct.",
+    "options": [
+     "The first ever Moodle course was called \"Internet Overview\"",
+     "Moodle documentation is in the Public Domain",
+     "The first contributed module was the Quiz module in 2003.",
+     "Since 2010 there has been an annual Moodle Research conference.",
+     "The word Moodle is a registered trademark.",
+     "There are three Moodle demonstration sites"
+    ],
+    "allow": "a b c d e f"
+   },
+   {
+    "stem": "This is an example of a short answer question. In which month of the year 2010 was Moodle 2.0 released? Write your answer as a single word, for example August. (August is not the correct answer by the way!)",
+    "options": []
+   },
+   {
+    "stem": "This is an example of a simple numerical question. When did mojitos become the official Moodle Moot drink?",
+    "options": [],
+    "allow": "image thanks to Keno"
+   }
+  ],
+  "az_shot_1_0f95ee4d-d08f-4679-8a1a-7d5bbd0fba34.jpg": [
+   {
+    "stem": "This is an example of a simple calculated question. It's similar to the calculated question but with fewer settings. You won a cool Moodle cooler box at a Moodle Moot and wonder how much it will hold. What is the volume of your cooler box if its height is 6.3 its length is 4.0 and its width is 3.0?",
+    "options": []
+   }
+  ],
+  "az_shot_2_3659a4dd-c604-453b-9b92-c74f170806e2.jpg": [
+   {
+    "stem": "This is an example of a simple numerical question. When did mojitos become the official Moodle Moot drink?",
+    "options": [],
+    "allow": "image thanks to Keno"
+   }
+  ],
+  "az_shot_3_5d742345-0040-4f5b-8ad2-7b3315ddd986.jpg": [
+   {
+    "stem": "This is an example of a multiple choice question where there is more than one correct answer. Several of these statements are correct. Select the ones which are correct.",
+    "options": [
+     "The first ever Moodle course was called \"Internet Overview\"",
+     "Moodle documentation is in the Public Domain",
+     "The first contributed module was the Quiz module in 2003.",
+     "Since 2010 there has been an annual Moodle Research conference.",
+     "The word Moodle is a registered trademark.",
+     "There are three Moodle demonstration sites"
+    ],
+    "allow": "a b c d e f"
+   }
+  ],
+  "az_shot_4_869a9a41-b6c5-4e05-b624-53c170425919.jpg": [
+   {
+    "stem": "This is an example of a calculated multi-choice question. It is like the calculated question in that the numbers used may vary with each student and question, but the equation remains the same but it is different from the calculated question in that there is a choice of answers available. You are making a banner for your organisation's Moodle User Group meeting. Its length is 17 and its height is 7 What is its area?",
+    "options": [
+     "119",
+     "10",
+     "24"
+    ],
+    "allow": "a b c"
+   }
+  ],
+  "az_shot_5_91c54947-b7f5-40fa-96ef-37678ebef023.jpg": [
+   {
+    "stem": "This is an example of a multiple choice question with only one answer. When was Moodle 2.6 released?",
+    "options": [
+     "November 2013",
+     "May 2014",
+     "November 2010"
+    ],
+    "allow": "a b c"
+   }
+  ],
+  "az_shot_6_d1011e82-3832-463d-9a60-d45302c7a101.jpg": [
+   {
+    "stem": "This is an example of the Random short-answer matching question type, which draws from short answer questions in the question bank.",
+    "options": [
+     "In which Australian city is Moodle HQ situated?",
+     "Name the Scottish city venue for the 2014 UK Moodle Moot.",
+     "In which Australian city was the 2011 Australian Moodle Moot held?"
+    ],
+    "allow": "Choose 1 2 3"
+   }
+  ],
+  "az_shot_7_e0817a6a-86a3-43d6-a20d-7eaac9f48b8e.jpg": [
+   {
+    "stem": "This is an example of a calculated question. The numbers will vary but the formula stays the same. You're doing some training in your organisation. In your group you have 7 complete beginners and 20 relatively experienced Moodle users. How many are there in your group in total?",
+    "options": []
+   }
+  ],
+  "az_shot_8_eb23fd49-4858-4726-b616-c857b819aa55.jpg": [
+   {
+    "stem": "This is an example of a short answer question. In which month of the year 2010 was Moodle 2.0 released? Write your answer as a single word, for example August. (August is not the correct answer by the way!)",
+    "options": []
+   }
+  ],
+  "h_q5_409bd01f.jpg": [
+   {
+    "stem": "This is an example of a calculated multi-choice question. It is like the calculated question in that the numbers used may vary with each student and question, but the equation remains the same but it is different from the calculated question in that there is a choice of answers available. You are making a banner for your organisation's Moodle User Group meeting. Its length is 17 and its height is 7 What is its area?",
+    "options": [
+     "119",
+     "10",
+     "24"
+    ],
+    "allow": "a b c"
+   }
+  ],
+  "v_q3_71a26fc7-5f55-4c2a-a3d6-a86bdca0ea4d.jpg": [
+   {
+    "stem": "This is an example of a multiple choice question with only one answer. When was Moodle 2.6 released?",
+    "options": [
+     "November 2013",
+     "May 2014",
+     "November 2010"
+    ],
+    "allow": "a b c"
+   }
+  ],
+  "pdf_cet_mock_p1.jpg": [
+   {
+    "stem": "Q10. Using abbreviations in communication leads to which type of communication barrier",
+    "options": [
+     "Organisational",
+     "Cultural",
+     "Language/ Linguistic",
+     "Physical"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "Q3. The first language which we learn or speak as a child ___________",
+    "options": [
+     "Dialect",
+     "Mother Tongue",
+     "Jargon",
+     "Vernacular"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   }
+  ],
+  "pdf_cet_mock_p2.jpg": [
+   {
+    "stem": "Which LMS has the most quiz import formats?",
+    "options": [
+     "Claroline",
+     "Moodle",
+     "Ilias",
+     "ATutor",
+     "Blackboard",
+     "WebCT"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "What is the correct answer to this question?",
+    "options": [
+     "Possibly this one?",
+     "Must be this one!",
+     "Is it this one?",
+     "Maybe this answer?"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "Q8. _____ are a group of words that together act as a grammatical unit.",
+    "options": [
+     "Phrase",
+     "Imperative",
+     "Interrogative",
+     "Exclamatory"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   }
+  ],
+  "pdf_cet_mock_p3.jpg": [
+   {
+    "stem": "What is the correct answer to this question?",
+    "options": [
+     "Is it this one?",
+     "Possibly this one?",
+     "Must be this one!",
+     "Maybe this answer?"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "Q10. Using abbreviations in communication leads to which type of communication barrier",
+    "options": [
+     "Cultural",
+     "Organisational",
+     "Physical",
+     "Language/ Linguistic"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "Q4. Which of the following shows a positive facial expression?",
+    "options": [
+     "Smiling continuously",
+     "Maintaining eye contact",
+     "Rolling up your eyes",
+     "Frowning while concentrating"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   }
+  ],
+  "pdf_cet_mock_p4.jpg": [
+   {
+    "stem": "Q2. Types of words used for verbal communication?",
+    "options": [
+     "Jargons",
+     "Acronyms",
+     "Simple",
+     "Technical"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "Q1. The origin of the word communication is ____________",
+    "options": [
+     "Communicare",
+     "Compute",
+     "Computer",
+     "Communicate"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "Q9. Which of the following is NOT a communication barrier?",
+    "options": [
+     "Organisational barrier",
+     "Linguistic barrier",
+     "Financial barrier",
+     "Interpersonal barrier"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   }
+  ],
+  "pdf_cet_mock_p5.jpg": [
+   {
+    "stem": "Q2. Types of words used for verbal communication?",
+    "options": [
+     "Jargons",
+     "Simple",
+     "Technical",
+     "Acronyms"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "What is a blockchain?",
+    "options": [
+     "More than one of the above",
+     "A blockchain is a decentralized, distributed, digital ledger consisting of records called blocks.",
+     "A blockchain is a digital database consisting of records called class.",
+     "A blockchain is a centralized digital ledger consisting of records called blocks."
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "Which LMS has the most quiz import formats?",
+    "options": [
+     "Claroline",
+     "Blackboard",
+     "Ilias",
+     "ATutor",
+     "WebCT",
+     "Moodle"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   }
+  ],
+  "pdf_cet_mock_p6.jpg": [
+   {
+    "stem": "What is the correct answer to this question?",
+    "options": [
+     "Maybe this answer?",
+     "Must be this one!",
+     "Is it this one?",
+     "Possibly this one?"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "Q4. Which of the following shows a positive facial expression?",
+    "options": [
+     "Smiling continuously",
+     "Maintaining eye contact",
+     "Frowning while concentrating",
+     "Rolling up your eyes"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "Q6. What is a sentence?",
+    "options": [
+     "Body Language",
+     "Para Language",
+     "Gestures",
+     "Expressions"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   }
+  ],
+  "pdf_cet_mock_p7.jpg": [
+   {
+    "stem": "Q6. What is a sentence?",
+    "options": [
+     "Gestures",
+     "Para Language",
+     "Expressions",
+     "Body Language"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "Q3. The first language which we learn or speak as a child ___________",
+    "options": [
+     "Vernacular",
+     "Mother Tongue",
+     "Jargon",
+     "Dialect"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "Which LMS has the most quiz import formats?",
+    "options": [
+     "WebCT",
+     "Claroline",
+     "Moodle",
+     "Ilias",
+     "ATutor",
+     "Blackboard"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   }
+  ],
+  "pdf_cet_mock_p8.jpg": [
+   {
+    "stem": "Q5. By what method we can know what the receiver understood or got the message",
+    "options": [
+     "feedback",
+     "message",
+     "listening",
+     "transmitting"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "Q5. By what method we can know what the receiver understood or got the message",
+    "options": [
+     "transmitting",
+     "message",
+     "feedback",
+     "listening"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "Q1. The origin of the word communication is ____________",
+    "options": [
+     "Communicate",
+     "Compute",
+     "Communicare",
+     "Computer"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   }
+  ],
+  "pdf_cet_mock_p9.jpg": [
+   {
+    "stem": "Q8. _____ are a group of words that together act as a grammatical unit.",
+    "options": [
+     "Phrase",
+     "Imperative",
+     "Interrogative",
+     "Exclamatory"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "A computer network refers to a collection of computers and devices linked together to share information, resources, and services. This interconnection enables communication, data sharing, and collaboration among the devices within the network.",
+    "options": [
+     "True",
+     "False"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "Q9. Which of the following is NOT a communication barrier?",
+    "options": [
+     "Linguistic barrier",
+     "Financial barrier",
+     "Interpersonal barrier",
+     "Organisational barrier"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   }
+  ],
+  "pdf_cet_mock_p10.jpg": [
+   {
+    "stem": "What is a computer network?",
+    "options": [
+     "The physical casing that protects a computer's internal components",
+     "A device used to display information on a computer screen",
+     "A collection of interconnected computers and devices that can communicate and share resources",
+     "A type of software used to create documents and presentations"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   },
+   {
+    "stem": "In block chain, _____ tree stores all the transactions in a block by producing a digital fingerprint of the entire set of transactions.",
+    "options": [
+     "Red black",
+     "AVL",
+     "Merkle",
+     "Binary"
+    ],
+    "allow": "0:00 9:34"
+   },
+   {
+    "stem": "Question text (Sin ?)/(Cos ?)",
+    "options": [
+     "Option B",
+     "Option C",
+     "Option D",
+     "Option A"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   }
+  ],
+  "pdf_cet_mock_p11.jpg": [
+   {
+    "stem": "A blockchain is a digital database consisting of records called class.",
+    "options": [
+     "True",
+     "False"
+    ],
+    "allow": "1 2 3 4 a b c d e f"
+   }
+  ],
+  "real_quiz_p1.jpg": [
+   {
+    "stem": "A computer network refers to a collection of computers and devices linked together to share information, resources, and services. This interconnection enables communication, data sharing, and collaboration among the devices within the network.",
+    "options": [
+     "True",
+     "False"
+    ]
+   }
+  ],
+  "real_quiz_p2.jpg": [
+   {
+    "stem": "Question text (Sin θ)/(Cos θ)",
+    "options": [
+     "Option C",
+     "Option B",
+     "Option A",
+     "Option D"
+    ],
+    "accept": "0"
+   }
+  ],
+  "real_quiz_p3.jpg": [
+   {
+    "stem": "Q10. Using abbreviations in communication leads to which type of communication barrier",
+    "options": [
+     "1. Language/ Linguistic",
+     "2. Cultural",
+     "3. Physical",
+     "4. Organisational"
+    ],
+    "allow": "1 2 3 4"
+   }
+  ],
+  "real_quiz_p4.jpg": [
+   {
+    "stem": "Q1. The origin of the word communication is _________",
+    "options": [
+     "1. Compute",
+     "2. Computer",
+     "3. Communicare",
+     "4. Communicate"
+    ],
+    "allow": "1 2 3 4"
+   }
+  ],
+  "real_quiz_p5.jpg": [
+   {
+    "stem": "Q2. Types of words used for verbal communication?",
+    "options": [
+     "1. Acronyms",
+     "2. Jargons",
+     "3. Technical",
+     "4. Simple"
+    ],
+    "allow": "1 2 3 4"
+   }
+  ],
+  "real_quiz_p6.jpg": [
+   {
+    "stem": "What is a computer network?",
+    "options": [
+     "a. The physical casing that protects a computer's internal components",
+     "b. A type of software used to create documents and presentations",
+     "c. A device used to display information on a computer screen",
+     "d. A collection of interconnected computers and devices that can communicate and share resources"
+    ],
+    "allow": "a b c d"
+   }
+  ],
+  "real_quiz_p7.jpg": [
+   {
+    "stem": "A blockchain is a digital database consisting of records called class.",
+    "options": [
+     "True",
+     "False"
+    ]
+   }
+  ],
+  "real_quiz_p8.jpg": [
+   {
+    "stem": "What is a blockchain?",
+    "options": [
+     "a. A blockchain is a decentralized, distributed, digital ledger consisting of records called blocks.",
+     "b. More than one of the above",
+     "c. A blockchain is a digital database consisting of records called class.",
+     "d. A blockchain is a centralized digital ledger consisting of records called blocks."
+    ],
+    "allow": "a b c d"
+   }
+  ]
+ }
+}

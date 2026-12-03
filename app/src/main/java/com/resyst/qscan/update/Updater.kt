@@ -84,6 +84,8 @@ object Updater {
      */
     suspend fun check(force: Boolean, background: Boolean = false): CheckOutcome {
         if (!::appContext.isInitialized) return CheckOutcome.SKIPPED
+        // Debug builds use a ".debug" applicationId; release APKs can never install over them.
+        if (appContext.packageName != UpdateConfig.PACKAGE_NAME) return CheckOutcome.SKIPPED
         val auto = prefs.autoCheckEnabled.first()
         val now = System.currentTimeMillis()
         if (!UpdatePolicy.shouldCheck(now, store.lastCheckMs, UpdateConfig.CHECK_INTERVAL_MS, force, auto)) {

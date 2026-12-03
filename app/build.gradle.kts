@@ -41,6 +41,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Lets debug/instrumented builds sit beside the signed release install
+            // instead of replacing it (which would wipe the user's projects).
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

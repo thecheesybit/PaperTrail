@@ -81,8 +81,8 @@ interface QuestionPageDao {
     @Query("UPDATE question_pages SET mode = :mode, decisionReason = :reason WHERE id = :pageId")
     suspend fun setModeAndReason(pageId: String, mode: String, reason: String)
 
-    /** Queues a page for re-OCR: clears the user-edited flag but keeps any user override mode. */
-    @Query("UPDATE question_pages SET mode = 'PENDING', decisionReason = :reason, userEdited = 0 WHERE id = :pageId")
+    /** Queues a page for re-OCR: clears the user-edited flag and corrections, keeping any override mode. */
+    @Query("UPDATE question_pages SET mode = 'PENDING', decisionReason = :reason, userEdited = 0, correctionsSerialized = '' WHERE id = :pageId")
     suspend fun markPendingForReprocess(pageId: String, reason: String)
 
     @Query("UPDATE question_pages SET questionNumber = :questionNumber WHERE id = :pageId")

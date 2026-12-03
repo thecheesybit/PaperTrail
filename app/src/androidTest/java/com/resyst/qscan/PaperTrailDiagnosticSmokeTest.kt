@@ -33,6 +33,15 @@ import java.util.UUID
 @RunWith(AndroidJUnit4::class)
 class PaperTrailDiagnosticSmokeTest {
 
+    @Volatile private var currentStage: String = "start"
+    @Volatile private var stageStartedAt: Long = System.currentTimeMillis()
+
+    private fun stage(label: String) {
+        currentStage = label
+        stageStartedAt = System.currentTimeMillis()
+        android.util.Log.i("QScanBench", label)
+    }
+
     @Test
     fun runDiagnosticPipelineOnProvidedPdfsAndAzShots() = runBlocking {
         val instr = InstrumentationRegistry.getInstrumentation()
@@ -50,38 +59,61 @@ class PaperTrailDiagnosticSmokeTest {
         val qualityAnalyzer = ImageQualityAnalyzer()
         val diagramDetector = DiagramDetector()
         val ocrEngine = LocalOcrEngine()
+        val ocrCorrector = com.resyst.qscan.data.ocr.correction.OcrPostCorrector.fromAssets(appContext)
         val pdfGenerator = AiReadablePdfGenerator(appContext)
 
+        val only = InstrumentationRegistry.getArguments().getString("only")
         val fixtures = testContext.assets.list("diag").orEmpty().sorted()
+            .filter { only == null || it.contains(only) }
         assertTrue("No diagnostic fixtures found in androidTest assets", fixtures.isNotEmpty())
 
         val azPages = mutableListOf<QuestionPage>()
         val pdfPages = mutableListOf<QuestionPage>()
         val mlFormulaPages = mutableListOf<QuestionPage>()
 
+        val benchJson = org.json.JSONArray()
+        val watchdog = Thread {
+            var dumpedFor: String? = null
+            while (!Thread.currentThread().isInterrupted) {
+                try { Thread.sleep(5_000) } catch (e: InterruptedException) { break }
+                val stuck = currentStage
+                if (System.currentTimeMillis() - stageStartedAt > 30_000 && dumpedFor != stuck) {
+                    dumpedFor = stuck
+                    android.util.Log.w("QScanBench", "STUCK >30s in $stuck; dumping threads")
+                    Thread.getAllStackTraces().forEach { (t, frames) ->
+                        android.util.Log.w("QScanBench", "thread ${t.name} state=${t.state}\n" +
+                            frames.take(25).joinToString("\n") { "    at $it" })
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
         for (name in fixtures) {
+            val fixtureStartMs = System.currentTimeMillis()
             val rawFile = File(outDir, "raw_$name")
             testContext.assets.open("diag/$name").use { input ->
                 rawFile.outputStream().use { output -> input.copyTo(output) }
             }
 
             // Simulate MoodleFrameAnalyzer + CaptureViewModel post-shutter card detection on EXIF-oriented pixels
+            stage("$name: decode")
             val orientedPreview = decodeExifOriented(rawFile)
             val fallbackQuad = if (name.startsWith("az_shot_") || name.startsWith("h_")) {
                 detectGreenBoxOnBitmap(orientedPreview)
             } else {
                 null
             }
+            stage("$name: detectQuad")
             val detected = cropDetector.detectQuad(orientedPreview)
             orientedPreview.recycle()
 
             val quad = when {
-                detected != CropQuad.FULL -> detected
-                fallbackQuad != null && fallbackQuad != CropQuad.FULL -> fallbackQuad
-                else -> CropQuad.FULL
+                !com.resyst.qscan.data.imaging.ScreenshotHeuristics.isUndetected(detected) -> detected
+                fallbackQuad != null && !com.resyst.qscan.data.imaging.ScreenshotHeuristics.isUndetected(fallbackQuad) -> fallbackQuad
+                else -> detected
             }
 
             val enhFile = File(outDir, "enh_$name")
+            stage("$name: enhance")
             val enhanced = imageEnhancer.processAndCompress(
                 rawFile = rawFile,
                 cropQuad = quad,
@@ -91,7 +123,10 @@ class PaperTrailDiagnosticSmokeTest {
 
             try {
                 val quality = qualityAnalyzer.analyze(enhanced.bitmap)
-                val ocrResult = ocrEngine.recognize(enhanced.bitmap)
+                stage("$name: ocr")
+                val rawOcr = ocrEngine.recognize(enhanced.bitmap)
+                val correctedOcr = ocrCorrector.correct(rawOcr)
+                val ocrResult = correctedOcr.ocrResult
                 val chromeBoxes = ocrResult.lines
                     .filter { QuestionParser.isAssessmentChromeForRedaction(it.text) }
                     .map { it.box }
@@ -99,10 +134,12 @@ class PaperTrailDiagnosticSmokeTest {
                     imageEnhancer.redactChromeRegions(enhanced.file, enhanced.bitmap, chromeBoxes)
                 }
 
+                stage("$name: diagram")
                 val diagramBox = diagramDetector.detectInteriorDiagram(
                     bitmap = enhanced.bitmap,
                     ocrBoxes = ocrResult.lines.map { it.box }
                 )
+                stage("$name: classify")
                 val blocks = ConfidenceClassifier.classifyBlocks(
                     ocrResult = ocrResult,
                     imageWidth = enhanced.bitmap.width,
@@ -115,6 +152,20 @@ class PaperTrailDiagnosticSmokeTest {
                     diagramDetector.saveCroppedDiagram(enhanced.bitmap, diagramBox, df)
                     diagPath = df.absolutePath
                 }
+
+                val fixtureJson = org.json.JSONObject()
+                    .put("fixture", name)
+                    .put("elapsedMs", System.currentTimeMillis() - fixtureStartMs)
+                    .put("quad", quad.toString())
+                    .put("ocrLines", org.json.JSONArray(ocrResult.lines.map { it.text }))
+                    .put("blocks", org.json.JSONArray(blocks.map { b ->
+                        org.json.JSONObject()
+                            .put("question", b.questionText)
+                            .put("options", org.json.JSONArray(b.options))
+                            .put("type", b.questionType.name)
+                            .put("mode", b.mode.name)
+                    }))
+                benchJson.put(fixtureJson)
 
                 report.appendLine("=== FIXTURE: $name ===")
                 report.appendLine("quad=$quad blurry=${quality.isBlurry}(lap=${quality.laplacianVariance.toInt()}) diag=$diagramBox ocrLines=${ocrResult.lines.size} blocks=${blocks.size}")
@@ -176,6 +227,8 @@ class PaperTrailDiagnosticSmokeTest {
         report.appendLine("MlFormulas PDF generated=${r3.isSuccess} pages=${mlFormulaPages.size} bytes=${mlPdf.length()}")
 
         File(outDir, "diagnostic_report.txt").writeText(report.toString())
+        File(outDir, "bench_blocks.json").writeText(benchJson.toString(1))
+        watchdog.interrupt()
 
         assertTrue("Az diagnostic extracted no pages", azPages.isNotEmpty())
         assertTrue("User PDF diagnostic extracted no pages", pdfPages.isNotEmpty())

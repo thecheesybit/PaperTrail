@@ -12,13 +12,15 @@ import kotlin.math.abs
 class DocumentCropDetector {
 
     /**
-     * Detects a normalized [CropQuad] for the document in [bitmap], falling back to
-     * [CropQuad.FULL] when contrast is uniform or no clear boundary transitions exist.
+     * Detects a normalized [CropQuad] for the document in [bitmap], falling back to the exact
+     * identity [CropQuad.NONE] (no crop) when nothing reliable is found. Screenshots and rendered
+     * document pages (judged from [origin] and pixel statistics) are never cropped.
      */
-    fun detectQuad(bitmap: Bitmap): CropQuad {
+    fun detectQuad(bitmap: Bitmap, origin: ImageOrigin = ImageOrigin.UNKNOWN): CropQuad {
         val srcW = bitmap.width
         val srcH = bitmap.height
-        if (srcW < 16 || srcH < 16) return CropQuad.FULL
+        if (srcW < 16 || srcH < 16) return CropQuad.NONE
+        if (isScreenshotOrRender(bitmap, origin)) return CropQuad.NONE
 
         val maxDim = maxOf(srcW, srcH)
         val scale = if (maxDim > TARGET_MAX_DIM) TARGET_MAX_DIM.toFloat() / maxDim else 1f
@@ -35,8 +37,9 @@ class DocumentCropDetector {
             val pixels = IntArray(w * h)
             scaled.getPixels(pixels, 0, w, 0, 0, w, h)
             findMultiMoodleCardUnion(pixels, w, h)?.let { return it }
-            findMoodleCardOnPixels(pixels, w, h)?.takeIf { it.areaFraction >= 0.14f }?.let { return it.quad }
+            findMoodleCardOnPixels(pixels, w, h)?.takeIf { it.areaFraction >= MIN_MOODLE_CARD_AREA }?.let { return it.quad }
             findBrightScreenQuad(pixels, w, h)?.let { return it }
+            AdaptiveScreenDetector.findScreenQuad(pixels, w, h)?.let { return it }
             extractLuminanceFromPixels(pixels)
         } finally {
             if (scaled !== bitmap) scaled.recycle()
@@ -94,16 +97,21 @@ class DocumentCropDetector {
         val rightNorm = findTrailingEdge(colMean, colGrad, w)
 
         if (topNorm == null && bottomNorm == null && leftNorm == null && rightNorm == null) {
-            return CropQuad.FULL
+            return CropQuad.NONE
         }
 
-        val top = (topNorm ?: DEFAULT_MARGIN).coerceIn(MIN_COORD, MAX_COORD)
-        val bottom = (bottomNorm ?: (1f - DEFAULT_MARGIN)).coerceIn(MIN_COORD, MAX_COORD)
-        val left = (leftNorm ?: DEFAULT_MARGIN).coerceIn(MIN_COORD, MAX_COORD)
-        val right = (rightNorm ?: (1f - DEFAULT_MARGIN)).coerceIn(MIN_COORD, MAX_COORD)
+        // Sides without a clear transition stay uncropped instead of getting an arbitrary inset.
+        val top = (topNorm ?: 0f).coerceIn(MIN_COORD, MAX_COORD)
+        val bottom = (bottomNorm ?: 1f).coerceIn(MIN_COORD, MAX_COORD)
+        val left = (leftNorm ?: 0f).coerceIn(MIN_COORD, MAX_COORD)
+        val right = (rightNorm ?: 1f).coerceIn(MIN_COORD, MAX_COORD)
 
-        if (right - left < MIN_SPAN || bottom - top < MIN_SPAN) {
-            return CropQuad.FULL
+        // Unsure (tiny result or only one side found): a wrong tight crop can cut option rows.
+        val sidesFound = listOfNotNull(topNorm, bottomNorm, leftNorm, rightNorm).size
+        if (right - left < MIN_SPAN || bottom - top < MIN_SPAN ||
+            (right - left) * (bottom - top) < MIN_EDGE_SCAN_AREA || sidesFound < 2
+        ) {
+            return CropQuad.NONE
         }
 
         return CropQuad(
@@ -112,6 +120,16 @@ class DocumentCropDetector {
             bottomRight = PointF2(right, bottom),
             bottomLeft = PointF2(left, bottom)
         )
+    }
+
+    private fun isScreenshotOrRender(bitmap: Bitmap, origin: ImageOrigin): Boolean {
+        if (origin == ImageOrigin.CAMERA || origin == ImageOrigin.GALLERY_CAMERA_PHOTO) return false
+        val w = bitmap.width
+        val h = bitmap.height
+        val stats = ScreenshotHeuristics.computeStats(w, h) { y, out ->
+            bitmap.getPixels(out, 0, w, 0, y, w, 1)
+        }
+        return ScreenshotHeuristics.isScreenshotOrRender(origin, stats)
     }
 
     private fun extractLuminanceFromPixels(pixels: IntArray): FloatArray {
@@ -172,7 +190,9 @@ class DocumentCropDetector {
     /** Result of detecting a Moodle light-blue question card inside a frame. */
     data class MoodleCardDetection(
         val quad: CropQuad,
-        val areaFraction: Float
+        val areaFraction: Float,
+        /** Tight, unpadded and unclamped normalized bounds of the region (for edge-clipping checks). */
+        val rawQuad: CropQuad = quad
     )
 
     companion object {
@@ -182,12 +202,14 @@ class DocumentCropDetector {
         private const val MIN_BRIGHTNESS_STEP = 14f
         private const val MIN_TRANSITION_SCORE = 24f
         private const val GRADIENT_WEIGHT = 0.55f
-        private const val DEFAULT_MARGIN = 0.04f
-        private const val MIN_COORD = 0.01f
-        private const val MAX_COORD = 0.99f
+        private const val MIN_COORD = 0f
+        private const val MAX_COORD = 1f
+        private const val BORDER_EPS = 0.006f
+        private const val MIN_EDGE_SCAN_AREA = 0.35f
         private const val MIN_SPAN = 0.30f
         private const val CARD_OUTWARD_PAD_X = 0.018f
         private const val CARD_OUTWARD_PAD_Y = 0.014f
+        private const val MIN_MOODLE_CARD_AREA = 0.025f
         private const val FULL_SCREEN_SINGLE_CARD_MIN_AREA = 0.45f
         private const val GW_MIN_GAIN = 0.85f
         private const val GW_MAX_GAIN = 1.18f
@@ -219,10 +241,7 @@ class DocumentCropDetector {
         fun findMultiMoodleCardUnion(pixels: IntArray, w: Int, h: Int): CropQuad? {
             if (w < 24 || h < 24) return null
             val completeCards = findMoodleCardCandidates(pixels, w, h).filter { candidate ->
-                val q = candidate.quad
-                candidate.areaFraction >= 0.12f &&
-                    q.topLeft.y > 0.0101f &&
-                    q.bottomLeft.y < 0.9899f
+                candidate.areaFraction >= 0.12f && !touchesVerticalBorder(candidate.rawQuad)
             }
             if (completeCards.size < 2) return null
             if (completeCards.size == 2 && completeCards.minOf { it.areaFraction } < 0.18f) return null
@@ -237,20 +256,22 @@ class DocumentCropDetector {
             val candidates = findMoodleCardCandidates(pixels, w, h)
             if (candidates.isEmpty()) return null
             // Prefer fully visible cards (not clipped by top/bottom frame border); area is the tie-break.
-            val visible = candidates.filter { !touchesVerticalBorder(it.quad) }
+            val visible = candidates.filter { !touchesVerticalBorder(it.rawQuad) }
             val pool = visible.ifEmpty { candidates }
             return pool.maxByOrNull { it.areaFraction }
         }
 
         private fun touchesVerticalBorder(q: CropQuad): Boolean =
-            q.topLeft.y <= 0.0101f || q.bottomLeft.y >= 0.9899f
+            q.topLeft.y <= BORDER_EPS || q.bottomLeft.y >= 1f - BORDER_EPS
 
         /**
          * Detects a Moodle cool-blue question card first, and falls back to a bright white
          * `moodle.in` screen/page card against darker surroundings.
          */
         fun findMoodleOrWhiteCardOnPixels(pixels: IntArray, w: Int, h: Int): MoodleCardDetection? =
-            findMoodleCardOnPixels(pixels, w, h) ?: findBrightWhiteCardOnPixels(pixels, w, h)
+            findMoodleCardOnPixels(pixels, w, h)
+                ?: findBrightWhiteCardOnPixels(pixels, w, h)
+                ?: AdaptiveScreenDetector.findRegion(pixels, w, h)
 
         /**
          * Isolates a bright neutral white `moodle.in` question screen/region bounded by darker
@@ -321,14 +342,66 @@ class DocumentCropDetector {
                 }
             }
 
-            return findConnectedRegions(
+            val fragments = findConnectedRegions(
                 mask = dilated,
                 w = w,
                 h = h,
-                minAreaFrac = 0.08f,
-                minWidthFrac = 0.35f,
-                minHeightFrac = 0.14f
+                minAreaFrac = 0.004f,
+                minWidthFrac = 0.06f,
+                minHeightFrac = 0.08f
             )
+            return mergeSplitCardFragments(fragments).filter { candidate ->
+                val q = candidate.rawQuad
+                val bw = q.topRight.x - q.topLeft.x
+                val bh = q.bottomLeft.y - q.topLeft.y
+                candidate.areaFraction >= MIN_MOODLE_CARD_AREA && bw >= 0.25f && bh >= 0.12f
+            }
+        }
+
+        /**
+         * Rejoins horizontally adjacent Moodle card fragments split by screen glare or white
+         * option boxes inside the card, so distant or glared laptop photos still crop cleanly.
+         */
+        private fun mergeSplitCardFragments(
+            fragments: List<MoodleCardDetection>
+        ): List<MoodleCardDetection> {
+            if (fragments.size <= 1) return fragments
+            val sorted = fragments.sortedBy { it.rawQuad.topLeft.x }
+            val merged = mutableListOf<MoodleCardDetection>()
+            for (frag in sorted) {
+                val fq = frag.rawQuad
+                val fH = fq.bottomLeft.y - fq.topLeft.y
+                val idx = merged.indexOfFirst { cur ->
+                    val cq = cur.rawQuad
+                    val cH = cq.bottomLeft.y - cq.topLeft.y
+                    val yOv = (minOf(cq.bottomLeft.y, fq.bottomLeft.y) - maxOf(cq.topLeft.y, fq.topLeft.y))
+                        .coerceAtLeast(0f)
+                    val xGap = (maxOf(cq.topLeft.x, fq.topLeft.x) - minOf(cq.topRight.x, fq.topRight.x))
+                        .coerceAtLeast(0f)
+                    yOv >= 0.50f * minOf(cH, fH) && xGap <= 0.18f
+                }
+                if (idx < 0) {
+                    merged.add(frag)
+                } else {
+                    val cur = merged[idx]
+                    val cq = cur.rawQuad
+                    val rl = minOf(cq.topLeft.x, fq.topLeft.x)
+                    val rt = minOf(cq.topLeft.y, fq.topLeft.y)
+                    val rr = maxOf(cq.topRight.x, fq.topRight.x)
+                    val rb = maxOf(cq.bottomLeft.y, fq.bottomLeft.y)
+                    merged[idx] = MoodleCardDetection(
+                        quad = rectQuad(
+                            (rl - CARD_OUTWARD_PAD_X).coerceIn(MIN_COORD, MAX_COORD),
+                            (rt - CARD_OUTWARD_PAD_Y).coerceIn(MIN_COORD, MAX_COORD),
+                            (rr + CARD_OUTWARD_PAD_X).coerceIn(MIN_COORD, MAX_COORD),
+                            (rb + CARD_OUTWARD_PAD_Y).coerceIn(MIN_COORD, MAX_COORD)
+                        ),
+                        areaFraction = cur.areaFraction + frag.areaFraction,
+                        rawQuad = rectQuad(rl, rt, rr, rb)
+                    )
+                }
+            }
+            return merged
         }
 
         private fun findWhiteCardCandidates(rawPixels: IntArray, w: Int, h: Int): List<MoodleCardDetection> {
@@ -359,7 +432,7 @@ class DocumentCropDetector {
             )
         }
 
-        private fun findConnectedRegions(
+        internal fun findConnectedRegions(
             mask: BooleanArray,
             w: Int,
             h: Int,
@@ -415,19 +488,27 @@ class DocumentCropDetector {
                     val b = ((maxY + 1).toFloat() / h + CARD_OUTWARD_PAD_Y).coerceIn(MIN_COORD, MAX_COORD)
                     results.add(
                         MoodleCardDetection(
-                            quad = CropQuad(
-                                topLeft = PointF2(l, t),
-                                topRight = PointF2(r, t),
-                                bottomRight = PointF2(r, b),
-                                bottomLeft = PointF2(l, b)
-                            ),
-                            areaFraction = areaFrac
+                            quad = rectQuad(l, t, r, b),
+                            areaFraction = areaFrac,
+                            rawQuad = rectQuad(
+                                minX.toFloat() / w,
+                                minY.toFloat() / h,
+                                (maxX + 1).toFloat() / w,
+                                (maxY + 1).toFloat() / h
+                            )
                         )
                     )
                 }
             }
             return results
         }
+
+        internal fun rectQuad(l: Float, t: Float, r: Float, b: Float): CropQuad = CropQuad(
+            topLeft = PointF2(l, t),
+            topRight = PointF2(r, t),
+            bottomRight = PointF2(r, b),
+            bottomLeft = PointF2(l, b)
+        )
 
         private fun unionQuads(quads: List<CropQuad>): CropQuad? {
             if (quads.isEmpty()) return null

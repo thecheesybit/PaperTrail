@@ -46,6 +46,7 @@ class AiReadablePdfGenerator(private val context: Context) {
                     this.subject = "Compiled Question Paper Reference"
                     this.creator = "re/syst PaperTrail"
                     this.producer = "re/syst PaperTrail Document Engine"
+                    this.keywords = AgentInstructions.asPlainText
                 }
 
                 val regularFont = context.assets.open("fonts/NotoSans-Regular.ttf").use {
@@ -66,9 +67,7 @@ class AiReadablePdfGenerator(private val context: Context) {
                         }
                     }
 
-                    if (doc.numberOfPages == 0) {
-                        cursor.startNewPage()
-                    }
+                    renderAgentInstructions(cursor)
                     if (cursor.replacedGlyphCount > 0) {
                         Log.w(TAG, "Replaced ${cursor.replacedGlyphCount} unsupported glyph(s) with '?'")
                     }
@@ -169,22 +168,28 @@ class AiReadablePdfGenerator(private val context: Context) {
         val totalBlockHeight = stemHeight + diagramHeight + optionsHeight + directionHeight + QUESTION_SPACING
         cursor.ensureBlockFits(totalBlockHeight)
 
+        val highlightedWords: Set<String> = if (page.userEdited || page.corrections.isEmpty()) {
+            emptySet()
+        } else {
+            page.corrections.mapTo(HashSet()) { it.corrected.lowercase() }
+        }
+
         // Draw stem
         if (inlineFirst) {
             cursor.drawTextAt(cursor.boldFont, BODY_FONT_SIZE, MARGIN, prefix)
             if (firstSlice.isNotEmpty()) {
-                cursor.drawTextAt(cursor.regularFont, BODY_FONT_SIZE, MARGIN + prefixWidth, firstSlice)
+                cursor.drawTextWithHighlights(cursor.regularFont, BODY_FONT_SIZE, MARGIN + prefixWidth, firstSlice, highlightedWords)
             }
             cursor.advanceLine()
         } else {
             cursor.drawTextAt(cursor.boldFont, BODY_FONT_SIZE, MARGIN, prefix)
             cursor.advanceLine()
         }
-        cursor.drawWrappedLines(cursor.regularFont, BODY_FONT_SIZE, MARGIN, firstWrappedLines)
+        cursor.drawWrappedLines(cursor.regularFont, BODY_FONT_SIZE, MARGIN, firstWrappedLines, highlightedWords)
 
         for (lines in extraParagraphLines) {
             if (lines.isNotEmpty()) {
-                cursor.drawWrappedLines(cursor.regularFont, BODY_FONT_SIZE, MARGIN, lines)
+                cursor.drawWrappedLines(cursor.regularFont, BODY_FONT_SIZE, MARGIN, lines, highlightedWords)
             } else {
                 cursor.advanceLine()
             }
@@ -200,7 +205,7 @@ class AiReadablePdfGenerator(private val context: Context) {
         }
 
         // Draw options + explicit AI/user direction line
-        drawWrappedBlocks(cursor, optionBlocks)
+        drawWrappedBlocks(cursor, optionBlocks, highlightedWords)
         drawDirectionLines(cursor, directionLines)
 
         cursor.advanceY(QUESTION_SPACING)
@@ -211,9 +216,28 @@ class AiReadablePdfGenerator(private val context: Context) {
         QuestionType.TRUE_FALSE -> "Question ${page.questionNumber} [True/False]:"
         QuestionType.SHORT_ANSWER -> "Question ${page.questionNumber} [Short Answer]:"
         QuestionType.MATCHING_DROPDOWN -> "Question ${page.questionNumber} [Matching]:"
-        QuestionType.SINGLE_CHOICE,
-        QuestionType.ESSAY_OR_CLOZE,
+        QuestionType.SINGLE_CHOICE -> "Question ${page.questionNumber} [Single Choice]:"
+        QuestionType.ESSAY_OR_CLOZE -> "Question ${page.questionNumber} [Essay/Cloze]:"
         QuestionType.UNKNOWN -> "Question ${page.questionNumber}:"
+    }
+
+    /**
+     * Appends the baked-in [AgentInstructions] on a page of its own at the end of the document,
+     * so an AI agent handed only the PDF knows how to build the answer key.
+     */
+    private fun renderAgentInstructions(cursor: PdfPageCursor) {
+        cursor.startNewPage()
+        val width = cursor.contentWidth
+        cursor.drawTextAt(cursor.boldFont, AGENT_TITLE_FONT_SIZE, MARGIN, AgentInstructions.TITLE)
+        cursor.advanceY(AGENT_TITLE_FONT_SIZE + AGENT_PARAGRAPH_GAP)
+        for (paragraph in AgentInstructions.paragraphs) {
+            val isBullet = paragraph.startsWith(AgentInstructions.BULLET)
+            val x = if (isBullet) MARGIN + OPTION_INDENT else MARGIN
+            val text = cursor.sanitize(cursor.regularFont, paragraph)
+            val lines = cursor.wrapText(cursor.regularFont, BODY_FONT_SIZE, width - (x - MARGIN), text)
+            cursor.drawWrappedLines(cursor.regularFont, BODY_FONT_SIZE, x, lines)
+            if (!isBullet) cursor.advanceY(AGENT_PARAGRAPH_GAP)
+        }
     }
 
     private fun buildOptionBlocks(cursor: PdfPageCursor, page: QuestionPage): List<WrappedBlock> {
@@ -292,9 +316,13 @@ class AiReadablePdfGenerator(private val context: Context) {
         return blocks
     }
 
-    private fun drawWrappedBlocks(cursor: PdfPageCursor, blocks: List<WrappedBlock>) {
+    private fun drawWrappedBlocks(
+        cursor: PdfPageCursor,
+        blocks: List<WrappedBlock>,
+        highlightedWords: Set<String> = emptySet()
+    ) {
         for (block in blocks) {
-            cursor.drawWrappedLines(block.font, BODY_FONT_SIZE, block.x, block.lines)
+            cursor.drawWrappedLines(block.font, BODY_FONT_SIZE, block.x, block.lines, highlightedWords)
         }
     }
 
@@ -587,15 +615,48 @@ class AiReadablePdfGenerator(private val context: Context) {
             hasContentOnPage = true
         }
 
+        fun drawTextWithHighlights(
+            font: PDFont,
+            fontSize: Float,
+            x: Float,
+            text: String,
+            highlightedWords: Set<String>
+        ) {
+            if (text.isEmpty()) return
+            if (highlightedWords.isNotEmpty()) {
+                val spans = findHighlightWordSpans(text, highlightedWords)
+                if (spans.isNotEmpty()) {
+                    val cs = stream ?: run {
+                        startNewPage()
+                        stream!!
+                    }
+                    cs.setNonStrokingColor(HIGHLIGHT_R, HIGHLIGHT_G, HIGHLIGHT_B)
+                    for (span in spans) {
+                        val beforeW = measureWidth(font, text.substring(0, span.first), fontSize)
+                        val wordW = measureWidth(font, text.substring(span.first, span.last + 1), fontSize)
+                        cs.addRect(
+                            x + beforeW - HIGHLIGHT_PAD_X,
+                            cursorY - HIGHLIGHT_DESCENT,
+                            wordW + HIGHLIGHT_PAD_X * 2f,
+                            fontSize + HIGHLIGHT_PAD_Y
+                        )
+                    }
+                    cs.fill()
+                }
+            }
+            drawTextAt(font, fontSize, x, text)
+        }
+
         fun drawWrappedLines(
             font: PDFont,
             fontSize: Float,
             x: Float,
-            lines: List<String>
+            lines: List<String>,
+            highlightedWords: Set<String> = emptySet()
         ) {
             for (line in lines) {
                 ensurePage(LINE_HEIGHT)
-                drawTextAt(font, fontSize, x, line)
+                drawTextWithHighlights(font, fontSize, x, line, highlightedWords)
                 advanceLine()
             }
         }
@@ -740,6 +801,8 @@ class AiReadablePdfGenerator(private val context: Context) {
         private const val DIRECTION_COLOR_G = 0.35f
         private const val DIRECTION_COLOR_B = 0.40f
         private const val LINE_HEIGHT = 17f
+        private const val AGENT_TITLE_FONT_SIZE = 15f
+        private const val AGENT_PARAGRAPH_GAP = 8f
         private const val OPTION_INDENT = 12f
         private const val PREFIX_BODY_GAP = 5f
         private const val MIN_INLINE_BODY_WIDTH = 80f
@@ -757,6 +820,33 @@ class AiReadablePdfGenerator(private val context: Context) {
         private const val MIN_FALLBACK_PACK_HEIGHT = 280f
         private const val MIN_FALLBACK_IMAGE_HEIGHT = 120f
         private const val QUESTION_SPACING = 22f
+        private const val HIGHLIGHT_R = 1.0f
+        private const val HIGHLIGHT_G = 0.94f
+        private const val HIGHLIGHT_B = 0.45f
+        private const val HIGHLIGHT_PAD_X = 1.5f
+        private const val HIGHLIGHT_DESCENT = 2.5f
+        private const val HIGHLIGHT_PAD_Y = 1.0f
+        private val WORD_SPAN_REGEX = Regex("""\S+""")
+
+        /** Returns character ranges within [line] whose alphanumeric word core is in [correctedWordsLower]. */
+        internal fun findHighlightWordSpans(line: String, correctedWordsLower: Set<String>): List<IntRange> {
+            if (line.isEmpty() || correctedWordsLower.isEmpty()) return emptyList()
+            val spans = mutableListOf<IntRange>()
+            for (m in WORD_SPAN_REGEX.findAll(line)) {
+                val tok = m.value
+                var s = 0
+                var e = tok.length
+                while (s < e && !tok[s].isLetterOrDigit()) s++
+                while (e > s && !tok[e - 1].isLetterOrDigit()) e--
+                if (e > s) {
+                    val core = tok.substring(s, e).lowercase()
+                    if (core in correctedWordsLower) {
+                        spans.add((m.range.first + s)..(m.range.first + e - 1))
+                    }
+                }
+            }
+            return spans
+        }
 
         private val MATH_GLYPH_FALLBACKS: Map<Char, String> = mapOf(
             '∑' to "Σ",

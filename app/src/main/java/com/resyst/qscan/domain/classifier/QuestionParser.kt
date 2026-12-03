@@ -141,8 +141,11 @@ object QuestionParser {
     )
 
     private val standaloneTrueFalseRegex = Regex(
-        """^(?:(?:[Oo0QqCcGg@©®□☐☑☒○◉●◎\-\*]|\(\)|\[\s*\])\s*)?(True|False)\.?$""",
+        """^(?:(?:[Oo0QqCcGg@©®□☐☑☒○◉●◎◯\-\*]|\(\)|\[\s*\])\s*)?(True|False)\.?$""",
         RegexOption.IGNORE_CASE
+    )
+    private val inlineRadioSplitRegex = Regex(
+        """\s+(?=(?:[○◉●◎◯□☐☑☒]\s*(?:[A-Ha-h]|[1-6])[\)\.]|[Oo0]\s*[1-6][\)\.])\s+\S)"""
     )
 
     private val optionLabelRegex = Regex("""^[A-Ha-h1-6]\)\s*""")
@@ -266,8 +269,32 @@ object QuestionParser {
     ): List<SpatialBlock> {
         if (ocrLines.isEmpty()) return emptyList()
 
-        val medianHeight = computeMedianHeight(ocrLines)
-        val visualRows = buildVisualRows(ocrLines, medianHeight, imageWidth)
+        val reviewContext = QuizChrome.hasReviewContext(ocrLines.map { it.text })
+        val preprocessed = ocrLines.flatMap { line ->
+            val cleaned = QuizChrome.clean(line.text, reviewContext)
+            val text = when (cleaned.kind) {
+                QuizChrome.Kind.CONTENT -> stripTrailingNavChrome(cleaned.text)
+                else -> line.text
+            }
+            val parts = splitInlineRadioOptions(text)
+            if (parts.size <= 1) {
+                listOf(if (text == line.text) line else line.copy(text = text))
+            } else {
+                val h = ((line.box.bottom - line.box.top) / parts.size.coerceAtLeast(1)).coerceAtLeast(1)
+                parts.mapIndexed { idx, part ->
+                    line.copy(
+                        text = part,
+                        box = line.box.copy(
+                            top = line.box.top + idx * h,
+                            bottom = if (idx == parts.lastIndex) line.box.bottom else line.box.top + (idx + 1) * h
+                        )
+                    )
+                }
+            }
+        }
+
+        val medianHeight = computeMedianHeight(preprocessed)
+        val visualRows = buildVisualRows(preprocessed, medianHeight, imageWidth)
         val rawBlocks = splitIntoQuestionBlocks(visualRows, medianHeight)
         val nonEmptyBlocks = rawBlocks.filter { block ->
             block.any { !isBoilerplate(it.text) }
@@ -303,11 +330,45 @@ object QuestionParser {
     }
 
     private fun parseEntries(nonEmptyEntries: List<LineEntry>): ParseResult {
-        val nonEmptyLines = nonEmptyEntries.map { it.text }
+        val rawLines = nonEmptyEntries.map { it.text }
+        val reviewContext = QuizChrome.hasReviewContext(rawLines)
+        var hasSelectMultiChrome = false
+        var hasSelectOneChrome = false
+        var hasAnswerBoxChrome = false
+
+        val expandedEntries = nonEmptyEntries.flatMap { entry ->
+            val cleaned = QuizChrome.clean(entry.text, reviewContext)
+            when (cleaned.kind) {
+                QuizChrome.Kind.DROP,
+                QuizChrome.Kind.QUESTION_HEADER -> emptyList()
+                QuizChrome.Kind.SELECT_ONE -> {
+                    hasSelectOneChrome = true
+                    emptyList()
+                }
+                QuizChrome.Kind.SELECT_MULTI -> {
+                    hasSelectMultiChrome = true
+                    emptyList()
+                }
+                QuizChrome.Kind.ANSWER_BOX -> {
+                    hasAnswerBoxChrome = true
+                    emptyList()
+                }
+                QuizChrome.Kind.CONTENT -> {
+                    val text = stripTrailingNavChrome(cleaned.text)
+                    val parts = splitInlineRadioOptions(text)
+                    parts.mapIndexedNotNull { idx, part ->
+                        if (isChromeLine(part)) null
+                        else LineEntry(part, largeGapBefore = entry.largeGapBefore && idx == 0)
+                    }
+                }
+            }
+        }
+
+        val nonEmptyLines = expandedEntries.map { it.text }
         val chooseCount = nonEmptyLines.count { stripDropdownPlaceholder(it).first }
         val hasInteractiveDropdowns = chooseCount >= 2
 
-        val filteredEntries = nonEmptyEntries.filterNot { isChromeLine(it.text) }
+        val filteredEntries = expandedEntries
 
         if (hasInteractiveDropdowns) {
             val (matchingStem, matchingRows) = parseMatchingDropdown(filteredEntries.map { it.text })
@@ -334,13 +395,13 @@ object QuestionParser {
             .replace(trailingMarkedChromeRegex, "")
             .trim()
 
-        val hasMultiSelectHint = nonEmptyLines.any(::isMultiSelectPrompt)
-        val hasExplicitChoiceOverride = nonEmptyLines.any { line ->
+        val hasMultiSelectHint = hasSelectMultiChrome || rawLines.any(::isMultiSelectPrompt)
+        val hasExplicitChoiceOverride = hasSelectOneChrome || hasSelectMultiChrome || rawLines.any { line ->
             choiceOverridesShortAnswerHints.any { hint -> line.contains(hint, ignoreCase = true) }
         }
-        val hasShortAnswerHint = !hasExplicitChoiceOverride && nonEmptyLines.any { line ->
+        val hasShortAnswerHint = !hasExplicitChoiceOverride && (hasAnswerBoxChrome || rawLines.any { line ->
             shortAnswerHints.any { hint -> line.contains(hint, ignoreCase = true) }
-        }
+        })
 
         val questionType = resolveQuestionType(
             options = options,
@@ -381,6 +442,7 @@ object QuestionParser {
         var brokenCount = 0
 
         private val optionLabels = mutableListOf<Char>()
+        private val optionGlyphs = mutableListOf<String>()
         private val optionRawLines = mutableListOf<MutableList<String>>()
         private var pendingLabel: OptionMatch? = null
         private var trailingStarted = false
@@ -414,7 +476,12 @@ object QuestionParser {
         fun finish() {
             flushPendingAsBroken()
             val digitOnly = options.isNotEmpty() && optionLabels.all { it.isDigit() }
-            val sequential = optionLabels.withIndex().all { (i, label) -> label == '1' + i }
+            val hasRadioGlyphs = optionGlyphs.any { it.isNotEmpty() }
+            val sequential = if (hasRadioGlyphs) {
+                optionLabels.zipWithNext().all { (a, b) -> b > a }
+            } else {
+                optionLabels.withIndex().all { (i, label) -> label == '1' + i }
+            }
             if (digitOnly && (questionGluedToNumberedRun || !sequential)) {
                 stem.addAll(optionRawLines.flatten())
                 options.clear()
@@ -437,9 +504,18 @@ object QuestionParser {
         }
 
         private fun addOption(match: OptionMatch, rawLine: String) {
+            if (match.label[0].isLetter() && options.isNotEmpty() && optionLabels.all { it.isDigit() }) {
+                stem.addAll(optionRawLines.flatten())
+                options.clear()
+                optionLabels.clear()
+                optionGlyphs.clear()
+                optionRawLines.clear()
+                questionGluedToNumberedRun = false
+            }
             if (isCheckboxGlyph(match.glyph)) hasCheckbox = true
             options.add("${match.label}) ${match.body}")
             optionLabels.add(match.label[0])
+            optionGlyphs.add(match.glyph)
             optionRawLines.add(mutableListOf(rawLine))
         }
 
@@ -476,6 +552,7 @@ object QuestionParser {
     fun isBoilerplate(line: String): Boolean {
         val trimmed = line.trim()
         if (boilerplatePatterns.any { it.matches(trimmed) }) return true
+        if (QuizChrome.clean(trimmed, reviewContext = false).kind == QuizChrome.Kind.DROP) return true
         return trimmed.length <= 20 &&
             !trimmed.contains('?') &&
             shortQuestionHeaderRegex.matches(trimmed)
@@ -487,8 +564,36 @@ object QuestionParser {
      */
     fun isAssessmentChromeForRedaction(line: String): Boolean {
         val trimmed = line.trim()
-        return redactionChromePatterns.any { it.matches(trimmed) }
+        return redactionChromePatterns.any { it.matches(trimmed) } || QuizChrome.isNavigationChrome(trimmed)
     }
+
+    private fun splitInlineRadioOptions(line: String): List<String> {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        return inlineRadioSplitRegex.split(trimmed).map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    private fun stripTrailingNavChrome(line: String): String {
+        val trimmed = line.trim()
+        val words = trimmed.split(whitespaceRunRegex).filter { it.isNotEmpty() }
+        if (words.size < 3) return trimmed
+        val tail2 = words.takeLast(2).joinToString(" ")
+        val prevWord = words[words.size - 3].lowercase()
+        val isNav2 = prevWord !in setOf("the", "a", "an", "on", "to", "of", "in") &&
+            TRAILING_NAV_PHRASES.any { FuzzyText.near(tail2, it) }
+        if (isNav2) {
+            return words.dropLast(2).joinToString(" ").trim()
+        }
+        if (words.size >= 4 && tail2.endsWith("...")) {
+            val tail3 = words.takeLast(3).joinToString(" ").trimEnd('.', ' ')
+            if (FuzzyText.near(tail3, "finishattempt")) {
+                return words.dropLast(3).joinToString(" ").trim()
+            }
+        }
+        return trimmed
+    }
+
+    private val TRAILING_NAV_PHRASES = listOf("nextpage", "previouspage", "flagquestion", "clearmychoice")
 
     private fun isChromeLine(line: String): Boolean =
         isBoilerplate(line) || isAssessmentChromeForRedaction(line)
@@ -513,12 +618,16 @@ object QuestionParser {
             if ((label[0].isDigit() || glyph[0] in ASCII_LIST_GLYPHS) && !hasSpaceAfterDelim) return null
             if (glyph == "e" && gap.isEmpty()) return null
             if (glyph[0] in letterOrDigitRadioArtifacts) {
-                if (!label[0].isLetter()) return null
-                val twoLetter = (glyph + label).lowercase()
-                val looksLikeCheckboxOption = gap.isNotEmpty() ||
-                    ((delim == "." || delim == ")") && body.firstOrNull()?.let { it.isUpperCase() || it.isDigit() } == true)
-                if (twoLetter in excludedTwoLetterOptionWords && !looksLikeCheckboxOption) {
-                    return null
+                if (label[0].isDigit()) {
+                    if (glyph[0] == 'Q' || glyph[0] == 'q') return null
+                    if (body.firstOrNull()?.let { it.isLetter() || it.isDigit() } != true) return null
+                } else {
+                    val twoLetter = (glyph + label).lowercase()
+                    val looksLikeCheckboxOption = gap.isNotEmpty() ||
+                        ((delim == "." || delim == ")") && body.firstOrNull()?.let { it.isUpperCase() || it.isDigit() } == true)
+                    if (twoLetter in excludedTwoLetterOptionWords && !looksLikeCheckboxOption) {
+                        return null
+                    }
                 }
             }
             return OptionMatch(glyph = glyph, label = label.uppercase(), body = body)

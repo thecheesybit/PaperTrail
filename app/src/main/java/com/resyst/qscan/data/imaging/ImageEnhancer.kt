@@ -362,7 +362,9 @@ class ImageEnhancer {
         val estW = maxOf(topWidth, bottomWidth).coerceAtLeast(MIN_OUTPUT_DIM)
         val estH = maxOf(leftHeight, rightHeight).coerceAtLeast(MIN_OUTPUT_DIM)
         val maxEdge = maxOf(estW, estH)
-        val scale = if (maxEdge > maxLongEdge) maxLongEdge / maxEdge else 1f
+        // Shrinks oversized crops to the memory cap and upscales small ones (<= 2x) so small text
+        // reaches the ~30-40 px x-height ML Kit reads best at.
+        val scale = EnhanceMath.scaleFactor(maxEdge, maxLongEdge)
 
         val targetW = (estW * scale).toInt().coerceAtLeast(MIN_OUTPUT_DIM.toInt())
         val targetH = (estH * scale).toInt().coerceAtLeast(MIN_OUTPUT_DIM.toInt())
@@ -396,12 +398,16 @@ class ImageEnhancer {
     }
 
     private fun applyDocumentCrisp(source: Bitmap): Bitmap {
-        // Gentle brightness + contrast boost keeps paper clean without clipping colored diagrams.
+        // Percentile contrast normalisation keeps paper clean without clipping colored diagrams or
+        // amplifying moire; the sharpen pass below is deliberately mild.
+        val stretch = EnhanceMath.contrastStretch(luminanceHistogram(source))
+        val g = stretch.gain
+        val o = stretch.offset
         val boostMatrix = ColorMatrix(
             floatArrayOf(
-                1.18f, 0f, 0f, 0f, 10f,
-                0f, 1.18f, 0f, 0f, 10f,
-                0f, 0f, 1.18f, 0f, 10f,
+                g, 0f, 0f, 0f, o,
+                0f, g, 0f, 0f, o,
+                0f, 0f, g, 0f, o,
                 0f, 0f, 0f, 1f, 0f
             )
         )
@@ -418,6 +424,28 @@ class ImageEnhancer {
             throw t
         }
         return out
+    }
+
+    /** 256-bin luminance histogram sampled on a sparse grid (cheap even for large bitmaps). */
+    private fun luminanceHistogram(bitmap: Bitmap): IntArray {
+        val hist = IntArray(256)
+        val w = bitmap.width
+        val h = bitmap.height
+        val step = maxOf(1, maxOf(w, h) / 400)
+        val row = IntArray(w)
+        var y = 0
+        while (y < h) {
+            bitmap.getPixels(row, 0, w, 0, y, w, 1)
+            var x = 0
+            while (x < w) {
+                val c = row[x]
+                val lum = (((c ushr 16) and 0xFF) * 77 + ((c ushr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+                hist[lum]++
+                x += step
+            }
+            y += step
+        }
+        return hist
     }
 
     /** Row-streaming 4-neighbour unsharp mask: only three row buffers are allocated. */
@@ -453,9 +481,9 @@ class ImageEnhancer {
                     ((l ushr 8) and 0xFF) + ((r ushr 8) and 0xFF)) shr 2
                 val avgB = ((u and 0xFF) + (d and 0xFF) + (l and 0xFF) + (r and 0xFF)) shr 2
 
-                val outR = (cr + ((cr - avgR) * 20) / 100).coerceIn(0, 255)
-                val outG = (cg + ((cg - avgG) * 20) / 100).coerceIn(0, 255)
-                val outB = (cb + ((cb - avgB) * 20) / 100).coerceIn(0, 255)
+                val outR = (cr + ((cr - avgR) * UNSHARP_PERCENT) / 100).coerceIn(0, 255)
+                val outG = (cg + ((cg - avgG) * UNSHARP_PERCENT) / 100).coerceIn(0, 255)
+                val outB = (cb + ((cb - avgB) * UNSHARP_PERCENT) / 100).coerceIn(0, 255)
                 outRow[x] = (0xFF shl 24) or (outR shl 16) or (outG shl 8) or outB
             }
             bitmap.setPixels(outRow, 0, w, 0, y, w, 1)
@@ -544,6 +572,7 @@ class ImageEnhancer {
         private const val MIN_RESCALE_LONG_EDGE = 1200
         private const val STORED_MAX_LONG_EDGE = 2000
         private const val MIN_OUTPUT_DIM = 64f
+        private const val UNSHARP_PERCENT = 10
 
         /** (decode max dimension, output long edge) pairs; later entries are OOM fallbacks. */
         private val RESOLUTION_LADDER = listOf(

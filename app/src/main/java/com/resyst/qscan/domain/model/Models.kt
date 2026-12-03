@@ -48,6 +48,14 @@ data class CropQuad(
             bottomRight = PointF2(0.96f, 0.96f),
             bottomLeft = PointF2(0.04f, 0.96f)
         )
+
+        /** Exact identity quad (0..1): no crop at all. Used for screenshots/renders and undetected pages. */
+        val NONE = CropQuad(
+            topLeft = PointF2(0f, 0f),
+            topRight = PointF2(1f, 0f),
+            bottomRight = PointF2(1f, 1f),
+            bottomLeft = PointF2(0f, 1f)
+        )
     }
 }
 
@@ -59,11 +67,27 @@ data class RectBox(
     val bottom: Int
 )
 
+/** Single recognized OCR word (ML Kit element) with confidence in [0f, 1f] and bounding box. */
+data class OcrWord(
+    val text: String,
+    val confidence: Float,
+    val box: RectBox
+)
+
 /** Single recognized OCR text line with confidence in [0f, 1f] and bounding box. */
 data class OcrLineResult(
     val text: String,
     val confidence: Float,
-    val box: RectBox
+    val box: RectBox,
+    /** Word-level elements in reading order; empty when the recognizer did not provide them. */
+    val words: List<OcrWord> = emptyList()
+)
+
+/** A word the post-OCR corrector replaced: [original] is what the recognizer read. */
+data class OcrCorrection(
+    val original: String,
+    val corrected: String,
+    val confidence: Float
 )
 
 /** Full OCR recognition output for an image. */
@@ -99,7 +123,9 @@ data class QuestionPage(
     /** Index of this page's question block within its (possibly multi-question) source photo. */
     val blockIndex: Int = 0,
     /** True when the user edited the text; cleared when OCR is re-run. */
-    val userEdited: Boolean = false
+    val userEdited: Boolean = false,
+    /** Words the on-device spell corrector changed in [extractedQuestion]/[extractedOptions], in text order. */
+    val corrections: List<OcrCorrection> = emptyList()
 )
 
 /** Domain representation of a scan project grouping multiple question pages. */

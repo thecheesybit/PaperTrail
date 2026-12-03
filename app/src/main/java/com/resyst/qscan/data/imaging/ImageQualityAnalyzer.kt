@@ -277,6 +277,7 @@ class ImageQualityAnalyzer {
         private const val GRID_SIZE = 32
         private const val HASH_MAX_EDGE = 512
         private const val HEADER_SKIP_FRACTION = 0.15f
-        const val DEFAULT_MAX_HAMMING_DISTANCE = 5
+        /** Kept low: consecutive questions with the same layout differ in only a few hash bits. */
+        const val DEFAULT_MAX_HAMMING_DISTANCE = 3
     }
 }

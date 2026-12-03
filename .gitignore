@@ -13,3 +13,4 @@
 /bench/
 *.apk
 /.kotlin/
+/scripts/.cache/

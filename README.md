@@ -183,9 +183,10 @@ app/src/main/java/com/resyst/qscan/
   data/
     imaging/                   Crop detection, enhancement, quality/blur analysis, diagram and Moodle
                                frame detection, ImageCompressor, GalleryImporter
-    ocr/                       LocalOcrEngine (ML Kit)
+    ocr/                       LocalOcrEngine (ML Kit with timeout/retry) and correction/
+                               (SymSpell-style dictionary, weighted OCR confusions, OcrPostCorrector)
     pipeline/                  PageProcessingCoordinator, question numbering, block extents
-    pdf/                       AiReadablePdfGenerator (PdfBox-Android)
+    pdf/                       AiReadablePdfGenerator (PdfBox-Android, word highlights) and AgentInstructions
     local/db/                  Room database, entities, DAOs, migrations
     local/prefs/               Theme preferences (DataStore)
     local/storage/             Project files, retention pruning, Downloads PDF exporter
@@ -227,13 +228,16 @@ Gallery import uses the system photo picker or document picker, so it does not n
 
 ## Testing
 
-Unit tests (`./gradlew :app:testDebugUnitTest`, 92 test cases) cover:
+Unit tests (`./gradlew :app:testDebugUnitTest`, 112 test cases) cover:
 
 | Test file | Covers |
 |---|---|
 | `data/imaging/ImageCompressorMathTest` | Target dimensions, sample size, EXIF axis swap, quality ladder. |
+| `data/imaging/ImagingHeuristicsTest` | Glare-split card merging, dark-mode Otsu detection, screenshot heuristics, upscale math. |
+| `data/ocr/correction/OcrPostCorrectorTest` | Confusion-weighted edit distance, bigram disambiguation, kerned digit merge, formula/vocab protection. |
+| `data/pdf/AgentInstructionsTest`, `PdfHighlightMathTest` | Baked-in AI agent instructions, PDF corrected-word highlight spans, DB migration 3->4. |
 | `data/pipeline/PipelineMathTest` | Pipeline sizing and geometry helpers. |
-| `domain/classifier/ClassifierAndParserTest`, `ParserRegressionTest` | Question parsing, type detection, confidence classification, regressions on real Moodle layouts. |
+| `domain/classifier/ClassifierAndParserTest`, `ParserRegressionTest`, `QuizChromeAndParserFixesTest` | Question parsing, type detection, confidence classification, QuizChrome stripping, regressions on real Moodle layouts. |
 | `data/local/storage/ProjectRetentionAndFileTest` | Project pruning and file handling. |
 | `update/UpdateManifestTest` | Manifest parsing and `apkUrl` and host validation. |
 | `update/UpdatePolicyTest` | When to check and when to offer an update. |

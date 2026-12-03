@@ -12,11 +12,14 @@ import com.resyst.qscan.data.local.db.QuestionPageDao
 import com.resyst.qscan.data.local.db.QuestionPageEntity
 import com.resyst.qscan.data.local.db.deserializeCropQuad
 import com.resyst.qscan.data.local.db.deserializeOptions
+import com.resyst.qscan.data.local.db.correctionsToSerializedString
 import com.resyst.qscan.data.local.db.optionsToSerializedString
 import com.resyst.qscan.data.local.storage.ProjectFileManager
 import com.resyst.qscan.data.ocr.LocalOcrEngine
+import com.resyst.qscan.data.ocr.correction.OcrPostCorrector
 import com.resyst.qscan.domain.classifier.ConfidenceClassifier
 import com.resyst.qscan.domain.classifier.QuestionParser
+import com.resyst.qscan.domain.model.OcrCorrection
 import com.resyst.qscan.domain.model.OcrResult
 import com.resyst.qscan.domain.model.ProcessingMode
 import com.resyst.qscan.domain.model.QuestionType
@@ -47,7 +50,8 @@ class PageProcessingCoordinator(
     private val imageEnhancer: ImageEnhancer,
     private val imageQualityAnalyzer: ImageQualityAnalyzer,
     private val ocrEngine: LocalOcrEngine,
-    private val diagramDetector: DiagramDetector
+    private val diagramDetector: DiagramDetector,
+    private val ocrCorrector: Lazy<OcrPostCorrector>? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(2))
     private val channel = Channel<String>(Channel.UNLIMITED)
@@ -68,7 +72,8 @@ class PageProcessingCoordinator(
         val blockCropPaths: List<String?>,
         val enhancedFile: File,
         val sizeBytes: Long,
-        val quality: QualityMetrics
+        val quality: QualityMetrics,
+        val corrections: List<OcrCorrection>
     ) {
         fun createdPaths(): List<String> =
             listOfNotNull(enhancedFile.absolutePath, diagramCropPath) + blockCropPaths.filterNotNull()
@@ -236,7 +241,12 @@ class PageProcessingCoordinator(
             // OCR and diagram detection read the UNFILTERED bitmap; the filtered bitmap is stored.
             // Both share dimensions, so OCR/redaction/diagram boxes live in one coordinate space.
             val quality = imageQualityAnalyzer.analyze(processed.ocrBitmap)
-            val ocrResult = ocrEngine.recognize(processed.ocrBitmap)
+            val rawOcr = ocrEngine.recognize(processed.ocrBitmap)
+            val corrected = runCatching { ocrCorrector?.value?.correct(rawOcr) }
+                .onFailure { Log.w(TAG, "OCR post-correction failed; using raw OCR", it) }
+                .getOrNull()
+            val ocrResult = corrected?.ocrResult ?: rawOcr
+            val pageCorrections = corrected?.corrections.orEmpty()
             val chromeBoxes = ocrResult.lines
                 .filter { QuestionParser.isAssessmentChromeForRedaction(it.text) }
                 .map { it.box }
@@ -274,7 +284,16 @@ class PageProcessingCoordinator(
             }
             val blockCropPaths = buildFallbackBlockCrops(entity, classifiedBlocks, ocrResult, processed.bitmap, extraFiles, runTag)
             success = true
-            return Imaging(classifiedBlocks, diagramOwner, diagramCropPath, blockCropPaths, enhancedFile, finalSizeBytes, quality)
+            return Imaging(
+                blocks = classifiedBlocks,
+                diagramOwner = diagramOwner,
+                diagramCropPath = diagramCropPath,
+                blockCropPaths = blockCropPaths,
+                enhancedFile = enhancedFile,
+                sizeBytes = finalSizeBytes,
+                quality = quality,
+                corrections = pageCorrections
+            )
         } finally {
             processed.recycle()
             if (!success) (extraFiles + enhancedFile.absolutePath).forEach { fileManager.deleteFileIfExists(it) }
@@ -447,7 +466,8 @@ class PageProcessingCoordinator(
                         blurScore = img.quality.laplacianVariance,
                         perceptualHash = hash,
                         blockIndex = indexed.index,
-                        userEdited = false
+                        userEdited = false,
+                        correctionsSerialized = correctionsToSerializedString(blockCorrections(block, img.corrections))
                     )
                 )
             }
@@ -503,7 +523,8 @@ class PageProcessingCoordinator(
                         isBlurry = img.quality.isBlurry,
                         blurScore = img.quality.laplacianVariance,
                         perceptualHash = effectiveHash(latest, img),
-                        blockIndex = indexed.index
+                        blockIndex = indexed.index,
+                        correctionsSerialized = correctionsToSerializedString(blockCorrections(block, img.corrections))
                     )
                 )
             } else {
@@ -545,8 +566,29 @@ class PageProcessingCoordinator(
             isBlurry = img.quality.isBlurry,
             blurScore = img.quality.laplacianVariance,
             perceptualHash = effectiveHash(target, img),
-            blockIndex = blockIndex
+            blockIndex = blockIndex,
+            correctionsSerialized = if (keepUserText) {
+                target.correctionsSerialized
+            } else {
+                correctionsToSerializedString(blockCorrections(block, img.corrections))
+            }
         )
+    }
+
+    /** Filters page-level [corrections] to words that actually appear in this [block]'s text. */
+    private fun blockCorrections(
+        block: ConfidenceClassifier.ClassificationResult,
+        corrections: List<OcrCorrection>
+    ): List<OcrCorrection> {
+        if (corrections.isEmpty()) return emptyList()
+        val combined = buildString {
+            append(block.questionText)
+            for (opt in block.options) {
+                append(' ').append(opt)
+            }
+        }.lowercase()
+        val tokens = WORD_BOUNDARY_REGEX.findAll(combined).map { it.value }.toHashSet()
+        return corrections.filter { it.corrected.lowercase() in tokens }
     }
 
     /** Capture-time hash wins; the pipeline hash only fills a missing (0) one. */
@@ -608,5 +650,6 @@ class PageProcessingCoordinator(
     private companion object {
         const val TAG = "QScanPipeline"
         const val BLOCK_CROP_MAX_BYTES = 350_000L
+        val WORD_BOUNDARY_REGEX = Regex("""[a-z0-9]+""")
     }
 }

@@ -176,7 +176,8 @@ class QScanRepositoryImpl(
             extractedQuestion = questionText,
             extractedOptionsSerialized = optionsToSerializedString(options),
             userOverrideMode = effectiveOverride?.name,
-            userEdited = true
+            userEdited = true,
+            correctionsSerialized = if (textChanged) "" else existing.correctionsSerialized
         )
         pageDao.upsert(updated)
         projectDao.touchProject(existing.projectId, System.currentTimeMillis())

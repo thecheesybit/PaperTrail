@@ -10,7 +10,9 @@ import androidx.lifecycle.viewModelScope
 import com.resyst.qscan.data.imaging.DocumentCropDetector
 import com.resyst.qscan.data.imaging.GalleryImporter
 import com.resyst.qscan.data.imaging.ImageCompressor
+import com.resyst.qscan.data.imaging.ImageOrigin
 import com.resyst.qscan.data.imaging.ImageQualityAnalyzer
+import com.resyst.qscan.data.imaging.ScreenshotHeuristics
 import com.resyst.qscan.data.local.storage.ProjectFileManager
 import com.resyst.qscan.domain.model.CropQuad
 import com.resyst.qscan.domain.model.ProcessingMode
@@ -70,7 +72,7 @@ data class CapturedBanner(
     val canUndo: Boolean = true,
     val questionNumber: Int = 1,
     val previewImagePath: String? = null,
-    val cropQuad: CropQuad = CropQuad.FULL,
+    val cropQuad: CropQuad = CropQuad.NONE,
     val phase: CaptureBreakPhase = CaptureBreakPhase.SIMPLE_CONFIRM,
     val secondsRemaining: Int = 0
 )
@@ -254,8 +256,8 @@ class CaptureViewModel(
             try {
                 val (bitmap, resolvedQuad) = withContext(Dispatchers.Default) {
                     val decoded = decodePreviewBitmap(rawFile, MAX_PREVIEW_DIM)
-                    val quad = if (banner.cropQuad == CropQuad.FULL) {
-                        cropDetector.detectQuad(decoded)
+                    val quad = if (ScreenshotHeuristics.isUndetected(banner.cropQuad)) {
+                        cropDetector.detectQuad(decoded, ImageOrigin.CAMERA)
                     } else {
                         banner.cropQuad
                     }
@@ -335,7 +337,7 @@ class CaptureViewModel(
                 }
                 val (previewBitmap, quad, metrics) = withContext(Dispatchers.Default) {
                     val bitmap = decodePreviewBitmap(rawFile, MAX_PREVIEW_DIM)
-                    val detectedQuad = cropDetector.detectQuad(bitmap)
+                    val detectedQuad = cropDetector.detectQuad(bitmap, ImageOrigin.CAMERA)
                     val quality = qualityAnalyzer.analyze(bitmap, detectedQuad)
                     Triple(bitmap, detectedQuad, quality)
                 }
@@ -430,15 +432,17 @@ class CaptureViewModel(
                 return@launch
             }
 
+            var enqueued = false
             try {
                 compressShotInPlace(rawFile)
                 val bitmap = decodePreviewBitmap(rawFile, MAX_PREVIEW_DIM)
                 val (quad, metrics) = try {
-                    val detected = cropDetector.detectQuad(bitmap)
+                    val detected = cropDetector.detectQuad(bitmap, ImageOrigin.CAMERA)
                     // Prefer the quad detected on the saved image; the live quad is only a fallback.
                     val resolvedQuad = when {
-                        detected != CropQuad.FULL -> detected
-                        fallbackQuad != null && fallbackQuad != CropQuad.FULL -> padQuad(fallbackQuad)
+                        !ScreenshotHeuristics.isUndetected(detected) -> detected
+                        fallbackQuad != null && !ScreenshotHeuristics.isUndetected(fallbackQuad) ->
+                            padQuad(fallbackQuad)
                         else -> detected
                     }
                     val quality = qualityAnalyzer.analyze(bitmap, resolvedQuad)
@@ -462,59 +466,139 @@ class CaptureViewModel(
                     metrics.dHash != 0L &&
                     qualityAnalyzer.isNearDuplicate(metrics.dHash, knownHashes.value)
                 ) {
-                    fileManager.deleteFileIfExists(rawFile.absolutePath)
-                    withContext(Dispatchers.Main) {
-                        showWarning(DUPLICATE_WARNING_MESSAGE)
-                    }
+                    // Keep the shot instead of silently deleting it: the user may really want it.
+                    holdDuplicateShot(HeldDuplicate(rawFile, quad, metrics.dHash, onReplaceOrExternalDropdownDone))
+                    // The held file now belongs to the warning card (deleted on dismiss/expiry).
+                    enqueued = true
                     return@launch
                 }
 
-                if (metrics.dHash != 0L) {
-                    sessionHashes.update { current -> (current + metrics.dHash).distinct() }
-                }
-
-                val currentPages = pages.value
-                val computedNum = if (replacePageId != null) {
-                    currentPages.firstOrNull { it.id == replacePageId }?.questionNumber
-                        ?: (currentPages.size + 1)
-                } else {
-                    (currentPages.maxOfOrNull { it.questionNumber } ?: 0) + 1
-                }
-
-                val savedPage = repository.enqueueCapturedPage(
-                    projectId = projectId,
-                    rawImagePath = rawFile.absolutePath,
-                    cropQuad = quad,
-                    filter = RelightFilter.DOCUMENT_CRISP,
-                    replacePageId = replacePageId,
-                    perceptualHash = metrics.dHash.takeIf { it != 0L }
-                )
-                _lastSubmittedPageId.value = savedPage.id
-                if (metrics.dHash != 0L) {
-                    sessionHashByPageId[savedPage.id] = metrics.dHash
-                }
-                val questionNum = savedPage.questionNumber.takeIf { it > 0 } ?: computedNum
-
-                withContext(Dispatchers.Main) {
-                    if (replacePageId != null) {
-                        onReplaceOrExternalDropdownDone()
-                    } else {
-                        startTenSecondCaptureBreak(
-                            pageId = savedPage.id,
-                            questionNum = questionNum,
-                            rawImagePath = rawFile.absolutePath,
-                            cropQuad = quad
-                        )
-                    }
-                }
+                val savedPage = submitAutoShot(rawFile, quad, metrics.dHash)
+                enqueued = true
+                announceAutoShot(savedPage, rawFile, quad, onReplaceOrExternalDropdownDone)
+            } catch (ce: CancellationException) {
+                // A queued page references this file: only delete when nothing was enqueued.
+                if (!enqueued) fileManager.deleteFileIfExists(rawFile.absolutePath)
+                throw ce
             } catch (t: Throwable) {
                 Log.w(TAG, "Auto capture processing failed", t)
-                fileManager.deleteFileIfExists(rawFile.absolutePath)
+                if (!enqueued) fileManager.deleteFileIfExists(rawFile.absolutePath)
                 _errorMessage.value = t.message ?: "Unable to read captured image"
             }
           } finally {
             _isDecodingShot.value = false
           }
+        }
+    }
+
+    /** A near-duplicate auto shot parked behind the "Capture anyway" action. */
+    private data class HeldDuplicate(
+        val rawFile: File,
+        val quad: CropQuad,
+        val dHash: Long,
+        val onDone: () -> Unit
+    )
+
+    private val _canCaptureAnyway = MutableStateFlow(false)
+
+    /** True while a near-duplicate auto shot is parked and the warning offers "Capture anyway". */
+    val canCaptureAnyway: StateFlow<Boolean> = _canCaptureAnyway.asStateFlow()
+
+    private var heldDuplicate: HeldDuplicate? = null
+    private var heldDuplicateJob: Job? = null
+
+    private fun holdDuplicateShot(held: HeldDuplicate) {
+        discardHeldDuplicate()
+        heldDuplicate = held
+        _canCaptureAnyway.value = true
+        warningAutoClearJob?.cancel()
+        _blurOrDupWarning.value = DUPLICATE_WARNING_MESSAGE
+        heldDuplicateJob = viewModelScope.launch {
+            delay(HELD_DUPLICATE_MS)
+            discardHeldDuplicate()
+            _blurOrDupWarning.compareAndSet(DUPLICATE_WARNING_MESSAGE, null)
+        }
+    }
+
+    private fun discardHeldDuplicate() {
+        heldDuplicateJob?.cancel()
+        heldDuplicateJob = null
+        val held = heldDuplicate
+        heldDuplicate = null
+        _canCaptureAnyway.value = false
+        if (held != null) fileManager.deleteFileIfExists(held.rawFile.absolutePath)
+    }
+
+    /** Saves the parked near-duplicate auto shot anyway (explicit user override of the guard). */
+    fun captureAnyway() {
+        val held = heldDuplicate ?: return
+        heldDuplicateJob?.cancel()
+        heldDuplicateJob = null
+        heldDuplicate = null
+        _canCaptureAnyway.value = false
+        _blurOrDupWarning.value = null
+        viewModelScope.launch {
+            var enqueued = false
+            try {
+                val saved = submitAutoShot(held.rawFile, held.quad, held.dHash)
+                enqueued = true
+                announceAutoShot(saved, held.rawFile, held.quad, held.onDone)
+            } catch (ce: CancellationException) {
+                if (!enqueued) fileManager.deleteFileIfExists(held.rawFile.absolutePath)
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "Capture anyway failed", t)
+                if (!enqueued) fileManager.deleteFileIfExists(held.rawFile.absolutePath)
+                _errorMessage.value = t.message ?: "Unable to save captured image"
+            }
+        }
+    }
+
+    /** Records the hash and enqueues OCR for an auto shot; returns the saved (pending) page. */
+    private suspend fun submitAutoShot(rawFile: File, quad: CropQuad, dHash: Long): QuestionPage {
+        if (dHash != 0L) {
+            sessionHashes.update { current -> (current + dHash).distinct() }
+        }
+        val savedPage = repository.enqueueCapturedPage(
+            projectId = projectId,
+            rawImagePath = rawFile.absolutePath,
+            cropQuad = quad,
+            filter = RelightFilter.DOCUMENT_CRISP,
+            replacePageId = replacePageId,
+            perceptualHash = dHash.takeIf { it != 0L }
+        )
+        _lastSubmittedPageId.value = savedPage.id
+        if (dHash != 0L) {
+            sessionHashByPageId[savedPage.id] = dHash
+        }
+        return savedPage
+    }
+
+    private suspend fun announceAutoShot(
+        savedPage: QuestionPage,
+        rawFile: File,
+        quad: CropQuad,
+        onReplaceOrExternalDropdownDone: () -> Unit
+    ) {
+        val currentPages = pages.value
+        val computedNum = if (replacePageId != null) {
+            currentPages.firstOrNull { it.id == replacePageId }?.questionNumber
+                ?: (currentPages.size + 1)
+        } else {
+            (currentPages.maxOfOrNull { it.questionNumber } ?: 0) + 1
+        }
+        val questionNum = savedPage.questionNumber.takeIf { it > 0 } ?: computedNum
+        withContext(Dispatchers.Main) {
+            if (replacePageId != null) {
+                onReplaceOrExternalDropdownDone()
+            } else {
+                startTenSecondCaptureBreak(
+                    pageId = savedPage.id,
+                    questionNum = questionNum,
+                    rawImagePath = rawFile.absolutePath,
+                    cropQuad = quad
+                )
+            }
         }
     }
 
@@ -597,6 +681,7 @@ class CaptureViewModel(
 
     /** Dismisses any active blur or duplicate capture warning. */
     fun clearWarning() {
+        discardHeldDuplicate()
         warningAutoClearJob?.cancel()
         _blurOrDupWarning.value = null
     }
@@ -693,6 +778,7 @@ class CaptureViewModel(
         super.onCleared()
         bannerAutoClearJob?.cancel()
         warningAutoClearJob?.cancel()
+        discardHeldDuplicate()
         val pending = _pendingCapture.value
         _pendingCapture.value = null
         // Never delete the raw image of an already-saved page opened for editing.
@@ -745,10 +831,10 @@ class CaptureViewModel(
     }
 
     private fun padQuad(q: CropQuad, padX: Float = 0.018f, padY: Float = 0.014f): CropQuad {
-        val left = (minOf(q.topLeft.x, q.bottomLeft.x) - padX).coerceIn(0.01f, 0.99f)
-        val top = (minOf(q.topLeft.y, q.topRight.y) - padY).coerceIn(0.01f, 0.99f)
-        val right = (maxOf(q.topRight.x, q.bottomRight.x) + padX).coerceIn(0.01f, 0.99f)
-        val bottom = (maxOf(q.bottomLeft.y, q.bottomRight.y) + padY).coerceIn(0.01f, 0.99f)
+        val left = (minOf(q.topLeft.x, q.bottomLeft.x) - padX).coerceIn(0f, 1f)
+        val top = (minOf(q.topLeft.y, q.topRight.y) - padY).coerceIn(0f, 1f)
+        val right = (maxOf(q.topRight.x, q.bottomRight.x) + padX).coerceIn(0f, 1f)
+        val bottom = (maxOf(q.bottomLeft.y, q.bottomRight.y) + padY).coerceIn(0f, 1f)
         return CropQuad(
             topLeft = com.resyst.qscan.domain.model.PointF2(left, top),
             topRight = com.resyst.qscan.domain.model.PointF2(right, top),
@@ -782,6 +868,7 @@ class CaptureViewModel(
         private const val MAX_PREVIEW_DIM = 1200
         private const val AUTO_BANNER_DURATION_MS = 4_500L
         private const val WARNING_DURATION_MS = 4_000L
+        private const val HELD_DUPLICATE_MS = 8_000L
         private const val BLUR_WARNING_MESSAGE =
             "Photo captured was blurry — please hold steady and retake"
         private const val DUPLICATE_WARNING_MESSAGE =

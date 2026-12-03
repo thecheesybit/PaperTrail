@@ -7,6 +7,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.resyst.qscan.domain.model.CropQuad
 import com.resyst.qscan.domain.model.GeneratedPdf
+import com.resyst.qscan.domain.model.OcrCorrection
 import com.resyst.qscan.domain.model.PointF2
 import com.resyst.qscan.domain.model.ProcessingMode
 import com.resyst.qscan.domain.model.Project
@@ -15,6 +16,7 @@ import com.resyst.qscan.domain.model.QuestionType
 import com.resyst.qscan.domain.model.RelightFilter
 
 private const val OPTION_DELIMITER = "\u001F"
+private const val CORRECTION_RECORD_DELIMITER = "\u001E"
 
 /** Room entity representing a scan project. */
 @Entity(tableName = "projects")
@@ -63,7 +65,8 @@ data class QuestionPageEntity(
     val blurScore: Float = 0f,
     val perceptualHash: Long = 0L,
     val blockIndex: Int = 0,
-    val userEdited: Boolean = false
+    val userEdited: Boolean = false,
+    val correctionsSerialized: String = ""
 )
 
 /** Room entity representing a compiled PDF output record. */
@@ -143,7 +146,8 @@ fun QuestionPageEntity.toDomain(): QuestionPage = QuestionPage(
     blurScore = blurScore,
     perceptualHash = perceptualHash,
     blockIndex = blockIndex,
-    userEdited = userEdited
+    userEdited = userEdited,
+    corrections = deserializeCorrections(correctionsSerialized)
 )
 
 /** Maps a domain [QuestionPage] to a [QuestionPageEntity]. */
@@ -171,7 +175,8 @@ fun QuestionPage.toEntity(): QuestionPageEntity = QuestionPageEntity(
     blurScore = blurScore,
     perceptualHash = perceptualHash,
     blockIndex = blockIndex,
-    userEdited = userEdited
+    userEdited = userEdited,
+    correctionsSerialized = correctionsToSerializedString(corrections)
 )
 
 /** Maps a [GeneratedPdfEntity] to the domain [GeneratedPdf] model. */
@@ -225,3 +230,23 @@ fun optionsToSerializedString(options: List<String>): String =
 /** Splits a serialized options string into a list of option strings. */
 fun deserializeOptions(serialized: String): List<String> =
     if (serialized.isEmpty()) emptyList() else serialized.split(OPTION_DELIMITER)
+
+/** Serializes [OcrCorrection] records using record/unit separator characters. */
+fun correctionsToSerializedString(corrections: List<OcrCorrection>): String =
+    corrections.joinToString(CORRECTION_RECORD_DELIMITER) {
+        "${it.original}$OPTION_DELIMITER${it.corrected}$OPTION_DELIMITER${it.confidence}"
+    }
+
+/** Deserializes a serialized [OcrCorrection] list. */
+fun deserializeCorrections(serialized: String): List<OcrCorrection> {
+    if (serialized.isEmpty()) return emptyList()
+    return serialized.split(CORRECTION_RECORD_DELIMITER).mapNotNull { record ->
+        val parts = record.split(OPTION_DELIMITER)
+        if (parts.size != 3) return@mapNotNull null
+        OcrCorrection(
+            original = parts[0],
+            corrected = parts[1],
+            confidence = parts[2].toFloatOrNull() ?: 0f
+        )
+    }
+}

@@ -7,4 +7,9 @@ object MigrationSql {
         "ALTER TABLE question_pages ADD COLUMN blockIndex INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE question_pages ADD COLUMN userEdited INTEGER NOT NULL DEFAULT 0"
     )
+
+    /** v3 -> v4: serialized post-OCR word corrections for highlighting. */
+    val MIGRATION_3_4: List<String> = listOf(
+        "ALTER TABLE question_pages ADD COLUMN correctionsSerialized TEXT NOT NULL DEFAULT ''"
+    )
 }

@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
+import androidx.exifinterface.media.ExifInterface
 import com.resyst.qscan.data.local.storage.ProjectFileManager
 import com.resyst.qscan.domain.model.RelightFilter
 import com.resyst.qscan.domain.repository.QScanRepository
@@ -83,12 +84,14 @@ class GalleryImporter(
             val rawFile = fileManager.createRawCaptureFile(projectId, pageId)
             var enqueued = false
             try {
+                // The compressor re-encodes without EXIF, so read camera metadata from the source first.
+                val origin = readOrigin(uri)
                 val result = compressor.compress(contentResolver, uri, rawFile)
                 originalTotal += result.originalBytes
                 compressedTotal += result.compressedBytes
                 onProgress(ImportProgress(i + 1, batch.size, originalTotal, compressedTotal))
 
-                val (quad, hash) = analyze(rawFile)
+                val (quad, hash) = analyze(rawFile, origin)
                 if (dedupEnabled && hash != 0L && qualityAnalyzer.isNearDuplicate(hash, knownHashes)) {
                     skipped++
                 } else {
@@ -116,10 +119,20 @@ class GalleryImporter(
         ImportSummary(imported, skipped, failed, originalTotal, compressedTotal)
     }
 
-    private fun analyze(file: File): Pair<com.resyst.qscan.domain.model.CropQuad, Long> {
+    /** Camera EXIF Make/Model marks a real photo; its absence suggests a screenshot or PDF render. */
+    private fun readOrigin(uri: Uri): ImageOrigin = runCatching {
+        contentResolver.openInputStream(uri)?.use { stream ->
+            val exif = ExifInterface(stream)
+            val hasCamera = !exif.getAttribute(ExifInterface.TAG_MAKE).isNullOrBlank() ||
+                !exif.getAttribute(ExifInterface.TAG_MODEL).isNullOrBlank()
+            if (hasCamera) ImageOrigin.GALLERY_CAMERA_PHOTO else ImageOrigin.GALLERY_NO_EXIF
+        }
+    }.getOrNull() ?: ImageOrigin.UNKNOWN
+
+    private fun analyze(file: File, origin: ImageOrigin): Pair<com.resyst.qscan.domain.model.CropQuad, Long> {
         val bitmap = decodePreview(file)
         try {
-            val quad = cropDetector.detectQuad(bitmap)
+            val quad = cropDetector.detectQuad(bitmap, origin)
             val metrics = qualityAnalyzer.analyze(bitmap, quad)
             return quad to metrics.dHash
         } finally {

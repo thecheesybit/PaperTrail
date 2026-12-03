@@ -12,6 +12,7 @@ import com.resyst.qscan.data.local.prefs.ThemePreferences
 import com.resyst.qscan.data.local.storage.DownloadsPdfExporter
 import com.resyst.qscan.data.local.storage.ProjectFileManager
 import com.resyst.qscan.data.ocr.LocalOcrEngine
+import com.resyst.qscan.data.ocr.correction.OcrPostCorrector
 import com.resyst.qscan.data.pdf.AiReadablePdfGenerator
 import com.resyst.qscan.data.pipeline.PageProcessingCoordinator
 import com.resyst.qscan.data.repository.QScanRepositoryImpl
@@ -39,6 +40,7 @@ class AppContainer(context: Context) {
     val imageQualityAnalyzer = ImageQualityAnalyzer()
     val diagramDetector = DiagramDetector()
     val ocrEngine = LocalOcrEngine()
+    val ocrCorrector: Lazy<OcrPostCorrector> = lazy { OcrPostCorrector.fromAssets(appContext) }
     val pdfGenerator = AiReadablePdfGenerator(appContext)
 
     val pageProcessingCoordinator = PageProcessingCoordinator(
@@ -49,7 +51,8 @@ class AppContainer(context: Context) {
         imageEnhancer = imageEnhancer,
         imageQualityAnalyzer = imageQualityAnalyzer,
         ocrEngine = ocrEngine,
-        diagramDetector = diagramDetector
+        diagramDetector = diagramDetector,
+        ocrCorrector = ocrCorrector
     )
 
     val repository: QScanRepository = QScanRepositoryImpl(

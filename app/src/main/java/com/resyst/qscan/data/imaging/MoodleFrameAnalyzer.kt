@@ -63,6 +63,7 @@ class MoodleFrameAnalyzer(
     private var stableSinceMs: Long = 0L
     private var lastCenterX: Float = -1f
     private var lastCenterY: Float = -1f
+    private var duplicateSinceMs: Long = 0L
 
     // Cross-thread request: set by callers, consumed on the analysis thread.
     @Volatile
@@ -153,6 +154,7 @@ class MoodleFrameAnalyzer(
         val card = DocumentCropDetector.findMoodleOrWhiteCardOnPixels(pixels, w, h)
         if (card == null) {
             stableSinceMs = 0L
+            duplicateSinceMs = 0L
             return FrameGuidance(
                 status = AlignmentStatus.NO_CARD,
                 message = "Screen not visible — point camera at Moodle",
@@ -168,10 +170,13 @@ class MoodleFrameAnalyzer(
         val cardH = quad.bottomLeft.y - quad.topLeft.y
         val areaFrac = cardW * cardH
 
-        val touchesEdge = quad.topLeft.x < EDGE_MARGIN ||
-            quad.topRight.x > 1f - EDGE_MARGIN ||
-            quad.topLeft.y < EDGE_MARGIN ||
-            quad.bottomLeft.y > 1f - EDGE_MARGIN
+        // Judge clipping on the raw (unpadded, unclamped) bounds so the detector's outward padding
+        // never makes a comfortably framed card look clipped.
+        val raw = card.rawQuad
+        val touchesEdge = raw.topLeft.x < EDGE_MARGIN ||
+            raw.topRight.x > 1f - EDGE_MARGIN ||
+            raw.topLeft.y < EDGE_MARGIN ||
+            raw.bottomLeft.y > 1f - EDGE_MARGIN
 
         if (areaFrac < MIN_CARD_AREA) {
             stableSinceMs = 0L
@@ -200,9 +205,9 @@ class MoodleFrameAnalyzer(
         if (touchesEdge) {
             stableSinceMs = 0L
             val hint = when {
-                quad.topLeft.x < EDGE_MARGIN -> "Full frame clipped — shift left"
-                quad.topRight.x > 1f - EDGE_MARGIN -> "Full frame clipped — shift right"
-                quad.topLeft.y < EDGE_MARGIN -> "Full frame clipped — tilt up"
+                raw.topLeft.x < EDGE_MARGIN -> "Full frame clipped — shift left"
+                raw.topRight.x > 1f - EDGE_MARGIN -> "Full frame clipped — shift right"
+                raw.topLeft.y < EDGE_MARGIN -> "Full frame clipped — tilt up"
                 else -> "Full frame clipped — tilt down"
             }
             return FrameGuidance(
@@ -232,9 +237,16 @@ class MoodleFrameAnalyzer(
             val liveHash = qualityAnalyzer.computeHash(bitmap, quad)
             if (qualityAnalyzer.isNearDuplicate(liveHash, knownHashes, maxDistance = DUPLICATE_MAX_DISTANCE)) {
                 stableSinceMs = 0L
+                if (duplicateSinceMs == 0L) duplicateSinceMs = now
+                val persistent = now - duplicateSinceMs >= DUPLICATE_HINT_AFTER_MS
                 return FrameGuidance(
                     status = AlignmentStatus.DUPLICATE,
-                    message = "Already captured · Move to next question",
+                    // Auto-capture stays off for a repeat, but the manual shutter is never blocked.
+                    message = if (persistent) {
+                        "Looks like a repeat, tap shutter to capture anyway"
+                    } else {
+                        "Already captured · Move to next question"
+                    },
                     detectedQuad = quad,
                     stabilityProgress = 0f,
                     sharpnessScore = sharpness,
@@ -242,6 +254,7 @@ class MoodleFrameAnalyzer(
                 )
             }
         }
+        duplicateSinceMs = 0L
 
         val centerX = (quad.topLeft.x + quad.topRight.x) * 0.5f
         val centerY = (quad.topLeft.y + quad.bottomLeft.y) * 0.5f
@@ -359,13 +372,14 @@ class MoodleFrameAnalyzer(
     companion object {
         private const val TAG = "MoodleFrameAnalyzer"
         private const val SHARPNESS_PROXY_EDGE = 480
-        const val DUPLICATE_MAX_DISTANCE = 5
+        const val DUPLICATE_MAX_DISTANCE = 3
+        private const val DUPLICATE_HINT_AFTER_MS = 3_000L
         private const val ANALYZE_INTERVAL_MS = 160L
         private const val CAPTURE_COOLDOWN_MS = 2_200L
         private const val PROXY_WIDTH = 180
         private const val EDGE_MARGIN = 0.015f
-        private const val MIN_CARD_AREA = 0.14f
-        private const val MAX_CARD_AREA = 0.90f
+        private const val MIN_CARD_AREA = 0.025f
+        private const val MAX_CARD_AREA = 0.92f
         private const val MIN_SHARPNESS = 0.03f
         private const val MAX_CENTER_DRIFT = 0.035f
         private const val COUNTDOWN_STEP_MS = 520L
