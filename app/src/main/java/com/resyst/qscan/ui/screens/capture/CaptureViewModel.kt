@@ -1,0 +1,741 @@
+package com.resyst.qscan.ui.screens.capture
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.util.Log
+import androidx.exifinterface.media.ExifInterface
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.resyst.qscan.data.imaging.DocumentCropDetector
+import com.resyst.qscan.data.imaging.ImageQualityAnalyzer
+import com.resyst.qscan.data.local.storage.ProjectFileManager
+import com.resyst.qscan.domain.model.CropQuad
+import com.resyst.qscan.domain.model.ProcessingMode
+import com.resyst.qscan.domain.model.Project
+import com.resyst.qscan.domain.model.QuestionPage
+import com.resyst.qscan.domain.model.QuestionType
+import com.resyst.qscan.domain.model.RelightFilter
+import com.resyst.qscan.domain.repository.QScanRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Ephemeral state for a freshly snapped photo (or just-captured page reopened for cropping)
+ * awaiting user crop/filter confirmation.
+ */
+data class PendingCapture(
+    val pageId: String,
+    val rawFile: File,
+    val previewBitmap: Bitmap,
+    val cropQuad: CropQuad,
+    val filter: RelightFilter = RelightFilter.DOCUMENT_CRISP,
+    val dHash: Long = 0L,
+    val isEditingSavedPage: Boolean = false,
+    val questionNumberOverride: Int? = null
+)
+
+/** Pacing phase shown between auto-captured questions (`EDIT_WINDOW` -> `NEXT_COUNTDOWN` = 10s total). */
+enum class CaptureBreakPhase {
+    EDIT_WINDOW,
+    NEXT_COUNTDOWN,
+    SIMPLE_CONFIRM
+}
+
+/**
+ * Confirmation & pacing banner displayed in the viewfinder after a capture or dropdown scan succeeds.
+ */
+data class CapturedBanner(
+    val pageId: String,
+    val title: String,
+    val subtitle: String,
+    val canUndo: Boolean = true,
+    val questionNumber: Int = 1,
+    val previewImagePath: String? = null,
+    val cropQuad: CropQuad = CropQuad.FULL,
+    val phase: CaptureBreakPhase = CaptureBreakPhase.SIMPLE_CONFIRM,
+    val secondsRemaining: Int = 0
+)
+
+/**
+ * ViewModel driving continuous rapid-fire CameraX question capture, live auto-capture OCR queue
+ * dispatch, smart blur/duplicate guardrails, Moodle dropdown choice capture, and manual crop/relight.
+ */
+class CaptureViewModel(
+    private val projectId: String,
+    private val replacePageId: String?,
+    private val dropdownForPageId: String? = null,
+    private val repository: QScanRepository,
+    private val fileManager: ProjectFileManager,
+    private val cropDetector: DocumentCropDetector,
+    private val qualityAnalyzer: ImageQualityAnalyzer
+) : ViewModel() {
+
+    val project: StateFlow<Project?> = repository.observeProject(projectId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val pages: StateFlow<List<QuestionPage>> = repository.observePages(projectId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val autoCaptureEnabled: StateFlow<Boolean> = repository.observeAutoCaptureEnabled()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val blurGuardEnabled: StateFlow<Boolean> = repository.observeBlurGuardEnabled()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val dedupGuardEnabled: StateFlow<Boolean> = repository.observeDedupGuardEnabled()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    private val sessionHashes = MutableStateFlow<List<Long>>(emptyList())
+    private val sessionHashByPageId = ConcurrentHashMap<String, Long>()
+
+    val knownHashes: StateFlow<List<Long>> = combine(pages, sessionHashes) { pageList, sessionList ->
+        val dbHashes = pageList
+            .asSequence()
+            .filter { it.id != replacePageId }
+            .map { it.perceptualHash }
+            .filter { it != 0L }
+            .toList()
+        (dbHashes + sessionList).filter { it != 0L }.distinct()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _pendingCapture = MutableStateFlow<PendingCapture?>(null)
+    val pendingCapture: StateFlow<PendingCapture?> = _pendingCapture.asStateFlow()
+
+    private val _isDecodingShot = MutableStateFlow(false)
+    val isDecodingShot: StateFlow<Boolean> = _isDecodingShot.asStateFlow()
+
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
+    private val _blurOrDupWarning = MutableStateFlow<String?>(null)
+    val blurOrDupWarning: StateFlow<String?> = _blurOrDupWarning.asStateFlow()
+
+    private val _capturedBanner = MutableStateFlow<CapturedBanner?>(null)
+    val capturedBanner: StateFlow<CapturedBanner?> = _capturedBanner.asStateFlow()
+
+    private val _lastSubmittedPageId = MutableStateFlow<String?>(null)
+    private val _dismissedDropdownPageIds = MutableStateFlow<Set<String>>(emptySet())
+
+    private val _pendingDropdownPrompt = MutableStateFlow<QuestionPage?>(null)
+    val pendingDropdownPrompt: StateFlow<QuestionPage?> = _pendingDropdownPrompt.asStateFlow()
+
+    private val _activeDropdownPageId = MutableStateFlow<String?>(dropdownForPageId)
+    val activeDropdownPageId: StateFlow<String?> = _activeDropdownPageId.asStateFlow()
+
+    private var bannerAutoClearJob: Job? = null
+    private var warningAutoClearJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            combine(
+                pages,
+                _lastSubmittedPageId,
+                _dismissedDropdownPageIds,
+                _capturedBanner
+            ) { pageList, lastId, dismissedIds, banner ->
+                if (lastId == null ||
+                    lastId in dismissedIds ||
+                    _activeDropdownPageId.value != null ||
+                    banner?.phase == CaptureBreakPhase.EDIT_WINDOW
+                ) {
+                    null
+                } else {
+                    pageList.firstOrNull { page ->
+                        page.id == lastId &&
+                            page.mode != ProcessingMode.PENDING &&
+                            page.mode != ProcessingMode.PROCESSING &&
+                            page.mode != ProcessingMode.FAILED &&
+                            page.questionType == QuestionType.MATCHING_DROPDOWN &&
+                            page.dropdownOptions.isEmpty()
+                    }
+                }
+            }.collect { match ->
+                _pendingDropdownPrompt.value = match
+            }
+        }
+    }
+
+    /** Toggles live auto-capture mode and persists the preference. */
+    fun toggleAutoCapture() {
+        val next = !autoCaptureEnabled.value
+        viewModelScope.launch {
+            repository.setAutoCaptureEnabled(next)
+        }
+    }
+
+    /** Undoes the most recent auto-captured page by deleting it and cancelling any active break timer. */
+    fun undoLastAutoCapture() {
+        val banner = _capturedBanner.value ?: return
+        if (!banner.canUndo) return
+        bannerAutoClearJob?.cancel()
+        _capturedBanner.value = null
+        if (_lastSubmittedPageId.value == banner.pageId) {
+            _lastSubmittedPageId.value = null
+        }
+        val removedHash = sessionHashByPageId.remove(banner.pageId)
+        if (removedHash != null) {
+            sessionHashes.update { list -> list.filterNot { it == removedHash } }
+        }
+        viewModelScope.launch {
+            repository.deletePage(banner.pageId)
+        }
+    }
+
+    /** Opens the Crop & Relight editor for the just-captured page during the 5-second touch window. */
+    fun openCapturedForEdit() {
+        val banner = _capturedBanner.value ?: return
+        val imagePath = banner.previewImagePath ?: return
+        val rawFile = File(imagePath)
+        if (!rawFile.exists()) return
+        bannerAutoClearJob?.cancel()
+        _capturedBanner.value = null
+
+        viewModelScope.launch {
+            _isDecodingShot.value = true
+            try {
+                val (bitmap, resolvedQuad) = withContext(Dispatchers.Default) {
+                    val decoded = decodePreviewBitmap(rawFile, MAX_PREVIEW_DIM)
+                    val quad = if (banner.cropQuad == CropQuad.FULL) {
+                        cropDetector.detectQuad(decoded)
+                    } else {
+                        banner.cropQuad
+                    }
+                    decoded to quad
+                }
+                _pendingCapture.value = PendingCapture(
+                    pageId = banner.pageId,
+                    rawFile = rawFile,
+                    previewBitmap = bitmap,
+                    cropQuad = resolvedQuad,
+                    filter = RelightFilter.DOCUMENT_CRISP,
+                    dHash = sessionHashByPageId[banner.pageId] ?: 0L,
+                    isEditingSavedPage = true,
+                    questionNumberOverride = banner.questionNumber
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unable to open captured image for editing", t)
+                _errorMessage.value = t.message ?: "Unable to open captured image for editing"
+            } finally {
+                _isDecodingShot.value = false
+            }
+        }
+    }
+
+    /** Cancels the remaining cooldown break so the camera can scan the next question right away. */
+    fun skipCaptureBreak() {
+        val banner = _capturedBanner.value ?: return
+        if (banner.phase != CaptureBreakPhase.NEXT_COUNTDOWN) return
+        bannerAutoClearJob?.cancel()
+        _capturedBanner.value = null
+    }
+
+    /** Enters in-camera dropdown scan mode for [pageId] and dismisses the detection prompt. */
+    fun acceptDropdownScan(pageId: String) {
+        bannerAutoClearJob?.cancel()
+        _capturedBanner.value = null
+        _activeDropdownPageId.value = pageId
+        _pendingDropdownPrompt.value = null
+    }
+
+    /** Dismisses the dropdown prompt or cancels active in-camera dropdown scanning for [pageId]. */
+    fun dismissDropdownPrompt(pageId: String) {
+        _dismissedDropdownPageIds.update { it + pageId }
+        _pendingDropdownPrompt.value = null
+        if (_activeDropdownPageId.value == pageId) {
+            _activeDropdownPageId.value = null
+        }
+    }
+
+    /**
+     * Allocates a target raw capture file, using a temporary file key for dropdown captures
+     * or a unique temp name during retake (so the existing page's raw file is never overwritten;
+     * [replacePageId] stays the DB id only).
+     */
+    fun createTargetFileForShot(): Pair<String, File> {
+        val effectiveDropdownId = _activeDropdownPageId.value ?: dropdownForPageId
+        val pageId = when {
+            effectiveDropdownId != null -> "dropdown_${effectiveDropdownId}_${UUID.randomUUID()}"
+            replacePageId != null -> "${replacePageId}_r_${UUID.randomUUID()}"
+            else -> UUID.randomUUID().toString()
+        }
+        val rawFile = fileManager.createRawCaptureFile(projectId, pageId)
+        return pageId to rawFile
+    }
+
+    /**
+     * Decodes a memory-safe downscaled EXIF-oriented preview bitmap, rejects blurry shots when
+     * [blurGuardEnabled] is active, and detects initial document quad for manual [CropReviewSheet].
+     */
+    fun onPhotoCaptured(pageId: String, rawFile: File) {
+        viewModelScope.launch {
+            _isDecodingShot.value = true
+            _errorMessage.value = null
+            try {
+                val (previewBitmap, quad, metrics) = withContext(Dispatchers.Default) {
+                    val bitmap = decodePreviewBitmap(rawFile, MAX_PREVIEW_DIM)
+                    val detectedQuad = cropDetector.detectQuad(bitmap)
+                    val quality = qualityAnalyzer.analyze(bitmap, detectedQuad)
+                    Triple(bitmap, detectedQuad, quality)
+                }
+                if (blurGuardEnabled.value && metrics.isBlurry) {
+                    withContext(Dispatchers.IO) {
+                        fileManager.deleteFileIfExists(rawFile.absolutePath)
+                    }
+                    // Not shown anywhere yet, so safe to free immediately.
+                    if (!previewBitmap.isRecycled) previewBitmap.recycle()
+                    showWarning(BLUR_WARNING_MESSAGE)
+                    return@launch
+                }
+                if (replacePageId == null &&
+                    _activeDropdownPageId.value == null &&
+                    dropdownForPageId == null &&
+                    dedupGuardEnabled.value &&
+                    metrics.dHash != 0L &&
+                    qualityAnalyzer.isNearDuplicate(metrics.dHash, knownHashes.value)
+                ) {
+                    // Manual shot: warn but still open the crop sheet so the user decides.
+                    showWarning(DUPLICATE_WARNING_MESSAGE)
+                }
+                _pendingCapture.value = PendingCapture(
+                    pageId = pageId,
+                    rawFile = rawFile,
+                    previewBitmap = previewBitmap,
+                    cropQuad = quad,
+                    filter = RelightFilter.DOCUMENT_CRISP,
+                    dHash = metrics.dHash
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "Manual capture decode failed", t)
+                fileManager.deleteFileIfExists(rawFile.absolutePath)
+                _errorMessage.value = t.message ?: "Unable to read captured image"
+            } finally {
+                _isDecodingShot.value = false
+            }
+        }
+    }
+
+    /**
+     * Processes an auto-captured shot (or dropdown capture when [activeDropdownPageId] or
+     * [dropdownForPageId] is set), enforces blur and near-duplicate guards, enqueues OCR with
+     * [RelightFilter.DOCUMENT_CRISP], and invokes [onReplaceOrExternalDropdownDone] on Main when
+     * completing an external dropdown capture or page replacement.
+     */
+    fun onAutoPhotoCaptured(
+        rawFile: File,
+        fallbackQuad: CropQuad?,
+        onReplaceOrExternalDropdownDone: () -> Unit
+    ) {
+        // Set synchronously so a second auto trigger cannot slip in before the coroutine starts.
+        _isDecodingShot.value = true
+        viewModelScope.launch(Dispatchers.Default) {
+          try {
+            _errorMessage.value = null
+            val effectiveDropdownId = _activeDropdownPageId.value ?: dropdownForPageId
+            if (effectiveDropdownId != null) {
+                try {
+                    val result = repository.attachDropdownOptions(
+                        pageId = effectiveDropdownId,
+                        rawDropdownImagePath = rawFile.absolutePath
+                    )
+                    result.fold(
+                        onSuccess = {
+                            if (dropdownForPageId != null) {
+                                withContext(Dispatchers.Main) {
+                                    onReplaceOrExternalDropdownDone()
+                                }
+                            } else {
+                                _activeDropdownPageId.value = null
+                                _dismissedDropdownPageIds.update { it + effectiveDropdownId }
+                                withContext(Dispatchers.Main) {
+                                    showCapturedBanner(
+                                        CapturedBanner(
+                                            pageId = effectiveDropdownId,
+                                            title = "✓ Dropdown choices saved",
+                                            subtitle = "Now move to next question",
+                                            canUndo = false
+                                        )
+                                    )
+                                }
+                            }
+                        },
+                        onFailure = { error ->
+                            _errorMessage.value = error.message ?: "Unable to read dropdown choices"
+                        }
+                    )
+                } finally {
+                    // _isDecodingShot is cleared by the outer finally.
+                }
+                return@launch
+            }
+
+            try {
+                val bitmap = decodePreviewBitmap(rawFile, MAX_PREVIEW_DIM)
+                val (quad, metrics) = try {
+                    val detected = cropDetector.detectQuad(bitmap)
+                    // Prefer the quad detected on the saved image; the live quad is only a fallback.
+                    val resolvedQuad = when {
+                        detected != CropQuad.FULL -> detected
+                        fallbackQuad != null && fallbackQuad != CropQuad.FULL -> padQuad(fallbackQuad)
+                        else -> detected
+                    }
+                    val quality = qualityAnalyzer.analyze(bitmap, resolvedQuad)
+                    resolvedQuad to quality
+                } finally {
+                    if (!bitmap.isRecycled) {
+                        bitmap.recycle()
+                    }
+                }
+
+                if (blurGuardEnabled.value && metrics.isBlurry) {
+                    fileManager.deleteFileIfExists(rawFile.absolutePath)
+                    withContext(Dispatchers.Main) {
+                        showWarning(BLUR_WARNING_MESSAGE)
+                    }
+                    return@launch
+                }
+
+                if (replacePageId == null &&
+                    dedupGuardEnabled.value &&
+                    metrics.dHash != 0L &&
+                    qualityAnalyzer.isNearDuplicate(metrics.dHash, knownHashes.value)
+                ) {
+                    fileManager.deleteFileIfExists(rawFile.absolutePath)
+                    withContext(Dispatchers.Main) {
+                        showWarning(DUPLICATE_WARNING_MESSAGE)
+                    }
+                    return@launch
+                }
+
+                if (metrics.dHash != 0L) {
+                    sessionHashes.update { current -> (current + metrics.dHash).distinct() }
+                }
+
+                val currentPages = pages.value
+                val computedNum = if (replacePageId != null) {
+                    currentPages.firstOrNull { it.id == replacePageId }?.questionNumber
+                        ?: (currentPages.size + 1)
+                } else {
+                    (currentPages.maxOfOrNull { it.questionNumber } ?: 0) + 1
+                }
+
+                val savedPage = repository.enqueueCapturedPage(
+                    projectId = projectId,
+                    rawImagePath = rawFile.absolutePath,
+                    cropQuad = quad,
+                    filter = RelightFilter.DOCUMENT_CRISP,
+                    replacePageId = replacePageId,
+                    perceptualHash = metrics.dHash.takeIf { it != 0L }
+                )
+                _lastSubmittedPageId.value = savedPage.id
+                if (metrics.dHash != 0L) {
+                    sessionHashByPageId[savedPage.id] = metrics.dHash
+                }
+                val questionNum = savedPage.questionNumber.takeIf { it > 0 } ?: computedNum
+
+                withContext(Dispatchers.Main) {
+                    if (replacePageId != null) {
+                        onReplaceOrExternalDropdownDone()
+                    } else {
+                        startTenSecondCaptureBreak(
+                            pageId = savedPage.id,
+                            questionNum = questionNum,
+                            rawImagePath = rawFile.absolutePath,
+                            cropQuad = quad
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Auto capture processing failed", t)
+                fileManager.deleteFileIfExists(rawFile.absolutePath)
+                _errorMessage.value = t.message ?: "Unable to read captured image"
+            }
+          } finally {
+            _isDecodingShot.value = false
+          }
+        }
+    }
+
+    private fun startTenSecondCaptureBreak(
+        pageId: String,
+        questionNum: Int,
+        rawImagePath: String,
+        cropQuad: CropQuad
+    ) {
+        bannerAutoClearJob?.cancel()
+        bannerAutoClearJob = viewModelScope.launch {
+            for (sec in EDIT_WINDOW_SECONDS downTo 1) {
+                _capturedBanner.value = CapturedBanner(
+                    pageId = pageId,
+                    title = "✓ Captured Q#$questionNum",
+                    subtitle = "Tap preview to crop or edit (${sec}s)",
+                    canUndo = true,
+                    questionNumber = questionNum,
+                    previewImagePath = rawImagePath,
+                    cropQuad = cropQuad,
+                    phase = CaptureBreakPhase.EDIT_WINDOW,
+                    secondsRemaining = sec
+                )
+                delay(1_000L)
+            }
+            for (sec in NEXT_COOLDOWN_SECONDS downTo 1) {
+                _capturedBanner.value = CapturedBanner(
+                    pageId = pageId,
+                    title = "Next capture in ${sec}s",
+                    subtitle = "10s break after Q#$questionNum · Scanner paused",
+                    canUndo = true,
+                    questionNumber = questionNum,
+                    previewImagePath = null,
+                    cropQuad = cropQuad,
+                    phase = CaptureBreakPhase.NEXT_COUNTDOWN,
+                    secondsRemaining = sec
+                )
+                delay(1_000L)
+            }
+            _capturedBanner.value = null
+        }
+    }
+
+    private fun startNextCooldownOnly(pageId: String, questionNum: Int) {
+        bannerAutoClearJob?.cancel()
+        bannerAutoClearJob = viewModelScope.launch {
+            for (sec in NEXT_COOLDOWN_SECONDS downTo 1) {
+                _capturedBanner.value = CapturedBanner(
+                    pageId = pageId,
+                    title = "✓ Saved Q#$questionNum · Next capture in ${sec}s",
+                    subtitle = "Scanner paused between shots",
+                    canUndo = false,
+                    questionNumber = questionNum,
+                    phase = CaptureBreakPhase.NEXT_COUNTDOWN,
+                    secondsRemaining = sec
+                )
+                delay(1_000L)
+            }
+            _capturedBanner.value = null
+        }
+    }
+
+    private fun showCapturedBanner(banner: CapturedBanner) {
+        bannerAutoClearJob?.cancel()
+        _capturedBanner.value = banner
+        bannerAutoClearJob = viewModelScope.launch {
+            delay(AUTO_BANNER_DURATION_MS)
+            _capturedBanner.compareAndSet(banner, null)
+        }
+    }
+
+    private fun showWarning(message: String) {
+        warningAutoClearJob?.cancel()
+        _blurOrDupWarning.value = message
+        warningAutoClearJob = viewModelScope.launch {
+            delay(WARNING_DURATION_MS)
+            _blurOrDupWarning.compareAndSet(message, null)
+        }
+    }
+
+    /** Dismisses any active blur or duplicate capture warning. */
+    fun clearWarning() {
+        warningAutoClearJob?.cancel()
+        _blurOrDupWarning.value = null
+    }
+
+    /** Updates the perspective crop quad for the current pending shot. */
+    fun updateQuad(quad: CropQuad) {
+        _pendingCapture.update { current -> current?.copy(cropQuad = quad) }
+    }
+
+    /** Updates the relight filter for the current pending shot. */
+    fun updateFilter(filter: RelightFilter) {
+        _pendingCapture.update { current -> current?.copy(filter = filter) }
+    }
+
+    /** Dismisses any transient capture error message. */
+    fun clearError() {
+        _errorMessage.value = null
+    }
+
+    /**
+     * Discards the current pending photo, deletes its raw file (or deletes the saved page if
+     * opened from the post-capture edit window), recycles the preview bitmap, and returns to
+     * the live viewfinder.
+     */
+    fun retakePending() {
+        val pending = _pendingCapture.value ?: return
+        _pendingCapture.value = null
+        if (pending.isEditingSavedPage) {
+            if (_lastSubmittedPageId.value == pending.pageId) {
+                _lastSubmittedPageId.value = null
+            }
+            val removedHash = sessionHashByPageId.remove(pending.pageId)
+            if (removedHash != null) {
+                sessionHashes.update { list -> list.filterNot { it == removedHash } }
+            }
+            viewModelScope.launch {
+                repository.deletePage(pending.pageId)
+            }
+        } else {
+            viewModelScope.launch(Dispatchers.IO) {
+                fileManager.deleteFileIfExists(pending.rawFile.absolutePath)
+            }
+        }
+    }
+
+    /**
+     * Enqueues the confirmed shot for background processing, clears the review sheet immediately
+     * so rapid-fire capture can continue, and optionally navigates to project review.
+     */
+    fun confirmPending(goToReviewAfter: Boolean, onNavigateReview: () -> Unit) {
+        val pending = _pendingCapture.value ?: return
+        _pendingCapture.value = null
+        if (pending.dHash != 0L) {
+            sessionHashes.update { current -> (current + pending.dHash).distinct() }
+        }
+
+        val targetReplaceId = if (pending.isEditingSavedPage) pending.pageId else replacePageId
+        viewModelScope.launch {
+            val savedPage = repository.enqueueCapturedPage(
+                projectId = projectId,
+                rawImagePath = pending.rawFile.absolutePath,
+                cropQuad = pending.cropQuad,
+                filter = pending.filter,
+                replacePageId = targetReplaceId,
+                perceptualHash = pending.dHash.takeIf { it != 0L }
+            )
+            _lastSubmittedPageId.value = savedPage.id
+            if (pending.dHash != 0L) {
+                sessionHashByPageId[savedPage.id] = pending.dHash
+            }
+            if (goToReviewAfter || replacePageId != null) {
+                onNavigateReview()
+            } else {
+                val questionNum = pending.questionNumberOverride
+                    ?: savedPage.questionNumber.takeIf { it > 0 }
+                    ?: pages.value.size
+                if (autoCaptureEnabled.value) {
+                    startNextCooldownOnly(savedPage.id, questionNum)
+                } else {
+                    showCapturedBanner(
+                        CapturedBanner(
+                            pageId = savedPage.id,
+                            title = "✓ Captured Q#$questionNum",
+                            subtitle = "Moving to next question · OCR running",
+                            questionNumber = questionNum
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        bannerAutoClearJob?.cancel()
+        warningAutoClearJob?.cancel()
+        val pending = _pendingCapture.value
+        _pendingCapture.value = null
+        // Never delete the raw image of an already-saved page opened for editing.
+        if (pending != null && !pending.isEditingSavedPage) {
+            fileManager.deleteFileIfExists(pending.rawFile.absolutePath)
+        }
+    }
+
+    private fun decodePreviewBitmap(rawFile: File, maxDim: Int): Bitmap {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(rawFile.absolutePath, bounds)
+        val rawMax = maxOf(bounds.outWidth, bounds.outHeight)
+        var sampleSize = 1
+        while (rawMax / sampleSize > maxDim * 2) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeFile(rawFile.absolutePath, decodeOpts)
+            ?: throw IllegalStateException("Unable to decode captured photo")
+
+        val orientation = runCatching {
+            ExifInterface(rawFile.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        val matrix = exifMatrix(orientation)
+        val oriented = if (matrix.isIdentity) {
+            decoded
+        } else {
+            val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+            if (rotated !== decoded) decoded.recycle()
+            rotated
+        }
+
+        val orientedMax = maxOf(oriented.width, oriented.height)
+        if (orientedMax <= maxDim) return oriented
+
+        val scale = maxDim.toFloat() / orientedMax.toFloat()
+        val targetW = (oriented.width * scale).toInt().coerceAtLeast(1)
+        val targetH = (oriented.height * scale).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(oriented, targetW, targetH, true)
+        if (scaled !== oriented) oriented.recycle()
+        return scaled
+    }
+
+    private fun padQuad(q: CropQuad, padX: Float = 0.018f, padY: Float = 0.014f): CropQuad {
+        val left = (minOf(q.topLeft.x, q.bottomLeft.x) - padX).coerceIn(0.01f, 0.99f)
+        val top = (minOf(q.topLeft.y, q.topRight.y) - padY).coerceIn(0.01f, 0.99f)
+        val right = (maxOf(q.topRight.x, q.bottomRight.x) + padX).coerceIn(0.01f, 0.99f)
+        val bottom = (maxOf(q.bottomLeft.y, q.bottomRight.y) + padY).coerceIn(0.01f, 0.99f)
+        return CropQuad(
+            topLeft = com.resyst.qscan.domain.model.PointF2(left, top),
+            topRight = com.resyst.qscan.domain.model.PointF2(right, top),
+            bottomRight = com.resyst.qscan.domain.model.PointF2(right, bottom),
+            bottomLeft = com.resyst.qscan.domain.model.PointF2(left, bottom)
+        )
+    }
+
+    private fun exifMatrix(orientation: Int): Matrix = Matrix().apply {
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> postRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                postRotate(90f)
+                postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                postRotate(270f)
+                postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> postRotate(270f)
+        }
+    }
+
+    companion object {
+        private const val TAG = "CaptureViewModel"
+        const val EDIT_WINDOW_SECONDS = 5
+        const val NEXT_COOLDOWN_SECONDS = 5
+        private const val MAX_PREVIEW_DIM = 1200
+        private const val AUTO_BANNER_DURATION_MS = 4_500L
+        private const val WARNING_DURATION_MS = 4_000L
+        private const val BLUR_WARNING_MESSAGE =
+            "Photo captured was blurry — please hold steady and retake"
+        private const val DUPLICATE_WARNING_MESSAGE =
+            "Already captured — move camera to the next question"
+    }
+}

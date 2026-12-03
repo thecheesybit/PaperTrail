@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.QScan" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/qscan_dark_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <color name="qscan_dark_background">#0E1114</color>
+</resources>
