@@ -1,6 +1,6 @@
 # PaperTrail
 
-PaperTrail is an Android app (package `com.resyst.qscan`, version 2.0.0) that turns photos of exam and quiz screens, especially Moodle quizzes, into clean, AI-readable PDFs. You capture each question with the camera or import it from the gallery. The app crops, enhances and reads it on the device with ML Kit, parses the stem and options, and exports a flow-packed A4 PDF with real, selectable text. Questions whose text cannot be read reliably fall back to the cropped image.
+PaperTrail is an Android app (package `com.resyst.qscan`, version 2.1.0) that turns photos of exam and quiz screens, especially Moodle quizzes, into clean, AI-readable PDFs. You capture each question with the camera or import it from the gallery. The app crops, enhances and reads it on the device with ML Kit, parses the stem and options, and exports a flow-packed A4 PDF with real, selectable text. Questions whose text cannot be read reliably fall back to the cropped image.
 
 Repository: https://github.com/thecheesybit/PaperTrail
 
@@ -228,7 +228,7 @@ Gallery import uses the system photo picker or document picker, so it does not n
 
 ## Testing
 
-Unit tests (`./gradlew :app:testDebugUnitTest`, 112 test cases) cover:
+Unit tests (`./gradlew :app:testDebugUnitTest`, 113 test cases) cover:
 
 | Test file | Covers |
 |---|---|
@@ -262,6 +262,15 @@ Instrumented: `app/src/androidTest/.../PaperTrailDiagnosticSmokeTest.kt` runs th
 More updater cases are in [docs/SELF-UPDATE.md](docs/SELF-UPDATE.md).
 
 ## Changelog
+
+### 2.1.0 (versionCode 3)
+
+- Improved: zoom-, distance-, and glare-adaptive Moodle card cropping (`mergeSplitCardFragments`, `MIN_MOODLE_CARD_AREA = 0.025f`, `AdaptiveScreenDetector` dark-mode Otsu detection, and zero-crop `CropQuad.NONE` for screenshots/PDF renders).
+- Improved: fuzzy `QuizChrome` stripping (inline timers like `Time left 1:59:26 Hide` / `Tirme leff`, review summary tables, trailing nav chrome, radio-circle `O 1.` / `O1,` / `O2 ` options, inline multi-option splitting, and numbered statements before lettered options).
+- Added: offline post-OCR word correction (`OcrPostCorrector` using unigram/bigram frequency dictionaries, confusion-weighted edit distance, kerned digit merging, and formula/acronym/doc-vocab protection) with soft yellow word highlighting in exported PDFs.
+- Added: 20s ML Kit timeout + recognizer recreation retry to prevent scan queue hangs.
+- Added: baked-in `"Instructions for AI agents"` final page and PDF metadata in every exported PDF.
+- Added: on-device benchmark suite in `benchmark/` (66/66 questions found, 93.7% word recall, 96.2% word precision on `OPD2415`).
 
 ### 2.0.0 (versionCode 2)
 

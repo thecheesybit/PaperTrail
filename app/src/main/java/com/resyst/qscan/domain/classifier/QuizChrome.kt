@@ -40,8 +40,9 @@ internal object QuizChrome {
 
     data class Cleaned(val kind: Kind, val text: String)
 
-    private val timerRegex = Regex("""\d{1,2}:\d{2}(?::\d{2})?""")
-    private val hasSecondsRegex = Regex("""^\d{1,2}:\d{2}:\d{2}$""")
+    private val timerRegex = Regex("""\d{0,2}:\d{2}:\d{2}|\d{1,2}:\d{2}""")
+    private val hasSecondsRegex = Regex("""^\d{0,2}:\d{2}:\d{2}$""")
+    private val leadingHideBeforeQuestionRegex = Regex("""^Hide\s+(?=Q\s*\d+[.)]|Question\b)""", RegexOption.IGNORE_CASE)
     private val markedOutOfRegex = Regex(
         """^\S{0,2}ark(?:ed)?\s*(?:\d+(?:[.,]\d+)?\s*)?[o0c]u[tl]?\s*[o0c]f\b.*""",
         RegexOption.IGNORE_CASE
@@ -86,7 +87,7 @@ internal object QuizChrome {
 
     /** Classifies one raw OCR line. [reviewContext] enables value-only rows such as "Finished" or "Correct". */
     fun clean(raw: String, reviewContext: Boolean = false): Cleaned {
-        var t = stripTimer(raw.trim())
+        var t = stripTimer(raw.trim()).replace(leadingHideBeforeQuestionRegex, "").trim()
         if (t.isEmpty()) return Cleaned(Kind.DROP, "")
         val squashed = FuzzyText.squash(t)
         if (squashed.isEmpty()) return Cleaned(Kind.CONTENT, t)

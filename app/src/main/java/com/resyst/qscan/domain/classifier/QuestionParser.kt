@@ -114,7 +114,10 @@ object QuestionParser {
         """^(\(\s*\)|\(\s*[Oo]\s*\)|\[\s*\])?\s*[\(\[]?([A-Ha-h]|[1-6])[\)\.\:]\s+(.+)$"""
     )
     private val radioPrefixedOptionRegex = Regex(
-        """^([Oo0QqCcGgDde@©®□☐☑☒○◉●◎◯\-\*])(\s*)([A-Ha-h1-6])([\)\.])(\s+|(?=[A-Z0-9]))(.+)$"""
+        """^([Oo0QqCcGgDde@©®□☐☑☒○◉●◎◯\-\*])(\s*)([A-Ha-h1-6])([\)\.\,])(\s+|(?=[A-Z0-9]))(.+)$"""
+    )
+    private val dotlessSequentialDigitOptionRegex = Regex(
+        """^([Oo0])\s*([2-6])\s+([A-Z0-9].+)$"""
     )
     private val plainOrBracketEmptyOptionRegex = Regex(
         """^(\(\s*\)|\(\s*[Oo]\s*\)|\[\s*\])?\s*[\(\[]?([A-Ha-h])[\)\.\:]\s*$"""
@@ -145,7 +148,7 @@ object QuestionParser {
         RegexOption.IGNORE_CASE
     )
     private val inlineRadioSplitRegex = Regex(
-        """\s+(?=(?:[○◉●◎◯□☐☑☒]\s*(?:[A-Ha-h]|[1-6])[\)\.]|[Oo0]\s*[1-6][\)\.])\s+\S)"""
+        """\s+(?=(?:[○◉●◎◯□☐☑☒]\s*(?:[A-Ha-h]|[1-6])[\)\.\,]|[Oo0]\s*[1-6][\)\.\,])\s+\S|[Oo0][2-6]\s+[A-Z]\p{L})"""
     )
 
     private val optionLabelRegex = Regex("""^[A-Ha-h1-6]\)\s*""")
@@ -457,7 +460,10 @@ object QuestionParser {
                 return
             }
             val isFirstStemLine = stem.isEmpty() && options.isEmpty()
-            val optionMatch = if (isFirstStemLine && numberedPrefixOnlyRegex.matches(line)) null else matchOption(line)
+            val optionMatch = when {
+                isFirstStemLine && numberedPrefixOnlyRegex.matches(line) -> null
+                else -> matchOption(line) ?: matchDotlessSequentialDigitOption(line)
+            }
             val pending = pendingLabel
             when {
                 optionMatch != null -> {
@@ -522,6 +528,15 @@ object QuestionParser {
         private fun flushPendingAsBroken() {
             if (pendingLabel != null) brokenCount++
             pendingLabel = null
+        }
+
+        private fun matchDotlessSequentialDigitOption(line: String): OptionMatch? {
+            if (options.isEmpty() || !optionLabels.all { it.isDigit() }) return null
+            val m = dotlessSequentialDigitOptionRegex.matchEntire(line) ?: return null
+            val expectedNext = optionLabels.last() + 1
+            val labelChar = m.groupValues[2][0]
+            if (labelChar !in expectedNext..'6') return null
+            return OptionMatch(glyph = m.groupValues[1], label = m.groupValues[2], body = m.groupValues[3].trim())
         }
     }
 

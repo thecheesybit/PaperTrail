@@ -44,6 +44,26 @@ class QuizChromeAndParserFixesTest {
         )
         assertEquals("What is the correct answer to this question?", q7.questionText)
         assertEquals(listOf("A) Is it this one?"), q7.options)
+
+        val q8 = QuestionParser.parse(
+            listOf("lime loft :59:34 Hide", "Hide Q2. Types of words used for verbal communication?")
+        )
+        assertEquals("Types of words used for verbal communication?", q8.questionText)
+    }
+
+    @Test
+    fun `parses dotless O2 O4 and comma O1 sequential radio options`() {
+        val parsed = QuestionParser.parse(
+            listOf(
+                "Q1. The origin of the word communication is _________",
+                "O1, Compute O2 Computer",
+                "O 3. Communicare O4 Communicate"
+            )
+        )
+        assertEquals(
+            listOf("1) Compute", "2) Computer", "3) Communicare", "4) Communicate"),
+            parsed.options
+        )
     }
 
     @Test

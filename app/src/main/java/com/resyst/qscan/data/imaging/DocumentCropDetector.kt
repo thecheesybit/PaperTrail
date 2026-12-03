@@ -207,8 +207,8 @@ class DocumentCropDetector {
         private const val BORDER_EPS = 0.006f
         private const val MIN_EDGE_SCAN_AREA = 0.35f
         private const val MIN_SPAN = 0.30f
-        private const val CARD_OUTWARD_PAD_X = 0.018f
-        private const val CARD_OUTWARD_PAD_Y = 0.014f
+        private const val CARD_OUTWARD_PAD_X = 0.024f
+        private const val CARD_OUTWARD_PAD_Y = 0.022f
         private const val MIN_MOODLE_CARD_AREA = 0.025f
         private const val FULL_SCREEN_SINGLE_CARD_MIN_AREA = 0.45f
         private const val GW_MIN_GAIN = 0.85f

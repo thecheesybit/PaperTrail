@@ -19,9 +19,9 @@ This file is automatically read by Claude Code at session start so any new sessi
 
 ---
 
-## Current Repository State (Ready for On-Device Benchmark & `v2.1.0` Release)
+## Current Repository State (`v2.1.0`, `versionCode = 3`)
 
-All code, unit tests, and benchmark fixtures for the scanning/cropping/OCR/PDF-hardening pass are implemented, wired end-to-end, and passing **112 JVM unit tests (0 failures)** plus `:app:assembleDebug`, `:app:assembleDebugAndroidTest`, and `:app:assembleRelease`.
+All code, unit tests, and benchmark fixtures for `v2.1.0` are implemented, wired end-to-end, verified against **113 JVM unit tests (0 failures)** plus `:app:assembleRelease`, and benchmarked on `OPD2415` (`66/66` questions found, `93.7%` word recall, `96.2%` word precision, `306 ms/image`), plus follow-up parser/crop refinements for clipped `:59:34` timers, leading `Hide Q2.`, `O1,`/`O2 ` radio options, and `0.024`/`0.022` card padding.
 
 ### What Is Completed & Wired
 
@@ -55,29 +55,8 @@ All code, unit tests, and benchmark fixtures for the scanning/cropping/OCR/PDF-h
 
 ---
 
-## Remaining User Intent to Resume (`v2.1.0` Verification & Release)
+## Next Steps (Future Sessions)
 
-When the user connects their Android tablet (`adb devices` non-empty):
-
-1. **Run the on-device benchmark** (comparing baseline vs current `main`):
-   ```powershell
-   $env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
-   # Optional baseline score from D:\pdf-ocr-baseline:
-   # Push-Location D:\pdf-ocr-baseline; .\benchmark\run-device-bench.ps1 -Label baseline; Pop-Location
-   .\benchmark\run-device-bench.ps1 -Label after
-   ```
-   Inspect `benchmark\results\after.score.json` and `benchmark\results\after.report.txt` (and pull the generated diagnostic PDFs from `run-as com.resyst.qscan.debug` if visual inspection is needed). Check that `real_quiz_p1..8.jpg` and `pdf_cet_mock_p1..11.jpg` extract stems, options, and question types cleanly without timer/sidebar leaks.
-2. **Bump version & build release APK** (only after benchmark passes):
-   - In `app/build.gradle.kts`: bump `versionCode = 3` and `versionName = "2.1.0"`.
-   - Update `README.md` (add `2.1.0` changelog entry) and `PROGRESS_REPORT.md` if needed.
-   - Build signed release APK: `.\gradlew :app:assembleRelease`.
-   - Install in-place over the tablet's existing `v2.0.0` release install (`adb install -r app\build\outputs\apk\release\app-release.apk`) — verify existing projects remain intact.
-3. **Publish GitHub Release `v2.1.0`** (so `v2.0.0` installs receive the in-app update notification):
-   ```powershell
-   Copy-Item app\build\outputs\apk\release\app-release.apk PaperTrail-2.1.0-release.apk
-   .\scripts\make-version-json.ps1 -ApkPath PaperTrail-2.1.0-release.apk -VersionCode 3 -VersionName 2.1.0 -Notes "Adaptive zoom/glare cropping, QuizChrome stripping, offline OCR post-correction with PDF word highlighting, and baked-in AI agent instructions."
-   git add -A && git commit -m "chore: release v2.1.0"
-   git tag v2.1.0 && git push origin main --tags
-   gh release create v2.1.0 PaperTrail-2.1.0-release.apk version.json --title "PaperTrail 2.1.0" --notes "..." --latest
-   ```
-   (Remember: upload `version.json` alongside/after the APK and verify `https://github.com/thecheesybit/PaperTrail/releases/latest/download/version.json` returns HTTP 200. Clean up `D:\pdf-ocr-baseline` worktree once benchmark comparison is complete.)
+- If you add new real-world quiz captures to `app/src/androidTest/assets/diag/` and `benchmark/groundtruth.json`, connect the tablet and run `.\benchmark\run-device-bench.ps1` (resolves wireless ADB mDNS endpoint).
+- Clean up `D:\pdf-ocr-baseline` worktree once no longer needed for before/after comparisons.
+- For future releases beyond `v2.1.0`, increment `versionCode` and `versionName` in `app/build.gradle.kts`, sign with `keystore/papertrail-release.jks`, generate `version.json` via `scripts/make-version-json.ps1`, and publish a GitHub Release so existing installs auto-update in place.
