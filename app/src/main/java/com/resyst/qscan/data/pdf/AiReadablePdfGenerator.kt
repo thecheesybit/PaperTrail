@@ -28,6 +28,12 @@ import java.io.FileInputStream
  */
 class AiReadablePdfGenerator(private val context: Context) {
 
+    /** Display label per page id ("Question 7"), set for the duration of one [generate] call. */
+    @Volatile
+    private var labels: Map<String, String> = emptyMap()
+
+    private fun labelOf(page: QuestionPage): String = labels[page.id] ?: "Question ${page.questionNumber}"
+
     /**
      * Compiles [pages] sorted by question number into an A4 PDF at [outFile].
      */
@@ -38,7 +44,9 @@ class AiReadablePdfGenerator(private val context: Context) {
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             outFile.parentFile?.mkdirs()
-            val sortedPages = pages.sortedBy { it.questionNumber }
+            val ordered = PdfQuestionOrder.order(pages)
+            labels = ordered.associate { it.page.id to it.label }
+            val sortedPages = ordered.map { it.page }
 
             PDDocument().use { doc ->
                 doc.documentInformation.apply {
@@ -168,11 +176,9 @@ class AiReadablePdfGenerator(private val context: Context) {
         val totalBlockHeight = stemHeight + diagramHeight + optionsHeight + directionHeight + QUESTION_SPACING
         cursor.ensureBlockFits(totalBlockHeight)
 
-        val highlightedWords: Set<String> = if (page.userEdited || page.corrections.isEmpty()) {
-            emptySet()
-        } else {
-            page.corrections.mapTo(HashSet()) { it.corrected.lowercase() }
-        }
+        // Auto-corrected words used to be highlighted; teachers read the yellow as "marked answer",
+        // so the PDF now shows plain text only (corrections are still recorded on the page).
+        val highlightedWords: Set<String> = emptySet()
 
         // Draw stem
         if (inlineFirst) {
@@ -211,14 +217,17 @@ class AiReadablePdfGenerator(private val context: Context) {
         cursor.advanceY(QUESTION_SPACING)
     }
 
-    private fun formatQuestionPrefix(page: QuestionPage): String = when (page.questionType) {
-        QuestionType.MULTI_SELECT -> "Question ${page.questionNumber} [Multi-Select]:"
-        QuestionType.TRUE_FALSE -> "Question ${page.questionNumber} [True/False]:"
-        QuestionType.SHORT_ANSWER -> "Question ${page.questionNumber} [Short Answer]:"
-        QuestionType.MATCHING_DROPDOWN -> "Question ${page.questionNumber} [Matching]:"
-        QuestionType.SINGLE_CHOICE -> "Question ${page.questionNumber} [Single Choice]:"
-        QuestionType.ESSAY_OR_CLOZE -> "Question ${page.questionNumber} [Essay/Cloze]:"
-        QuestionType.UNKNOWN -> "Question ${page.questionNumber}:"
+    private fun formatQuestionPrefix(page: QuestionPage): String {
+        val tag = when (page.questionType) {
+            QuestionType.MULTI_SELECT -> " [Multi-Select]"
+            QuestionType.TRUE_FALSE -> " [True/False]"
+            QuestionType.SHORT_ANSWER -> " [Short Answer]"
+            QuestionType.MATCHING_DROPDOWN -> " [Matching]"
+            QuestionType.SINGLE_CHOICE -> " [Single Choice]"
+            QuestionType.ESSAY_OR_CLOZE -> " [Essay/Cloze]"
+            QuestionType.UNKNOWN -> ""
+        }
+        return "${labelOf(page)}$tag${PdfQuestionOrder.marksSuffix(page)}:"
     }
 
     /**
@@ -258,8 +267,8 @@ class AiReadablePdfGenerator(private val context: Context) {
         when (page.questionType) {
             QuestionType.MULTI_SELECT -> {
                 for (option in page.extractedOptions) {
-                    val formatted = if (option.trimStart().startsWith("[ ]")) option else "[ ] $option"
-                    addBlock(cursor.regularFont, optionX, optionWidth, formatted)
+                    val shown = PdfQuestionOrder.displayOption(option.trimStart().removePrefix("[ ]").trim(), page.questionType)
+                    addBlock(cursor.regularFont, optionX, optionWidth, "[ ] $shown")
                 }
             }
             QuestionType.SHORT_ANSWER -> {
@@ -279,7 +288,7 @@ class AiReadablePdfGenerator(private val context: Context) {
             QuestionType.ESSAY_OR_CLOZE,
             QuestionType.UNKNOWN -> {
                 for (option in page.extractedOptions) {
-                    addBlock(cursor.regularFont, optionX, optionWidth, option)
+                    addBlock(cursor.regularFont, optionX, optionWidth, PdfQuestionOrder.displayOption(option, page.questionType))
                 }
             }
         }
@@ -327,6 +336,9 @@ class AiReadablePdfGenerator(private val context: Context) {
     }
 
     private fun prepareDirectionLines(cursor: PdfPageCursor, questionType: QuestionType): List<String> {
+        // The per-question "Direction:" footers are no longer printed: the layout now mirrors Moodle's
+        // review PDF, and the closing "Instructions for AI agents" page explains each question type.
+        if (!PRINT_DIRECTION_LINES) return emptyList()
         val rawDirection = when (questionType) {
             QuestionType.SINGLE_CHOICE ->
                 "Direction: Single-choice question — select the single most suitable option."
@@ -366,12 +378,12 @@ class AiReadablePdfGenerator(private val context: Context) {
 
     private fun renderImageFallback(cursor: PdfPageCursor, page: QuestionPage) {
         val headerText = when (page.questionType) {
-            QuestionType.MATCHING_DROPDOWN -> "Question ${page.questionNumber} [Matching]"
-            QuestionType.MULTI_SELECT -> "Question ${page.questionNumber} [Multi-Select]"
-            QuestionType.TRUE_FALSE -> "Question ${page.questionNumber} [True/False]"
-            QuestionType.SHORT_ANSWER -> "Question ${page.questionNumber} [Short Answer]"
-            else -> "Question ${page.questionNumber}"
-        }
+            QuestionType.MATCHING_DROPDOWN -> "${labelOf(page)} [Matching]"
+            QuestionType.MULTI_SELECT -> "${labelOf(page)} [Multi-Select]"
+            QuestionType.TRUE_FALSE -> "${labelOf(page)} [True/False]"
+            QuestionType.SHORT_ANSWER -> "${labelOf(page)} [Short Answer]"
+            else -> labelOf(page)
+        } + PdfQuestionOrder.marksSuffix(page)
         val header = cursor.sanitize(cursor.boldFont, headerText)
         val dropdownBlocks = buildDropdownBlocks(cursor, page.dropdownOptions, MARGIN, cursor.contentWidth)
         val dropdownHeight = if (dropdownBlocks.isNotEmpty()) {
@@ -789,6 +801,7 @@ class AiReadablePdfGenerator(private val context: Context) {
     }
 
     companion object {
+        private const val PRINT_DIRECTION_LINES = false
         private const val MARGIN = 48f
         private const val BOTTOM_MARGIN = 60f
         private const val BODY_FONT_SIZE = 12f

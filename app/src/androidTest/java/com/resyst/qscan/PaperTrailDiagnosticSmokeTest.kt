@@ -106,11 +106,14 @@ class PaperTrailDiagnosticSmokeTest {
             val detected = cropDetector.detectQuad(orientedPreview)
             orientedPreview.recycle()
 
-            val quad = when {
+            val colourQuad = when {
                 !com.resyst.qscan.data.imaging.ScreenshotHeuristics.isUndetected(detected) -> detected
                 fallbackQuad != null && !com.resyst.qscan.data.imaging.ScreenshotHeuristics.isUndetected(fallbackQuad) -> fallbackQuad
                 else -> detected
             }
+            stage("$name: layout probe")
+            val probe = com.resyst.qscan.data.pipeline.PageLayoutProbe(imageEnhancer, ocrEngine).probe(rawFile)
+            val quad = probe.quad ?: colourQuad
 
             val enhFile = File(outDir, "enh_$name")
             stage("$name: enhance")
@@ -146,6 +149,12 @@ class PaperTrailDiagnosticSmokeTest {
                     diagramBox = diagramBox
                 )
 
+                var fullPhotoPath: String? = null
+                if (blocks.any { it.attachFullPhoto }) {
+                    val pf = File(outDir, "photo_$name")
+                    imageEnhancer.processAndCompress(rawFile, com.resyst.qscan.data.imaging.CropExpansion.expanded(quad), RelightFilter.DOCUMENT_CRISP, pf).recycle()
+                    fullPhotoPath = pf.absolutePath
+                }
                 var diagPath: String? = null
                 if (blocks.any { it.mode == ProcessingMode.HYBRID_DIAGRAM } && diagramBox != null) {
                     val df = File(outDir, "diag_${name}")
@@ -157,6 +166,8 @@ class PaperTrailDiagnosticSmokeTest {
                     .put("fixture", name)
                     .put("elapsedMs", System.currentTimeMillis() - fixtureStartMs)
                     .put("quad", quad.toString())
+                    .put("textAnchored", probe.quad != null)
+                    .put("headers", org.json.JSONArray(probe.headers.map { "Q${it.number} marks=${it.marks}" }))
                     .put("ocrLines", org.json.JSONArray(ocrResult.lines.map { it.text }))
                     .put("blocks", org.json.JSONArray(blocks.map { b ->
                         org.json.JSONObject()
@@ -168,6 +179,7 @@ class PaperTrailDiagnosticSmokeTest {
                 benchJson.put(fixtureJson)
 
                 report.appendLine("=== FIXTURE: $name ===")
+                report.appendLine("textAnchored=${probe.quad != null} headers=${probe.headers.map { "Q${it.number}/${it.marks}" }}")
                 report.appendLine("quad=$quad blurry=${quality.isBlurry}(lap=${quality.laplacianVariance.toInt()}) diag=$diagramBox ocrLines=${ocrResult.lines.size} blocks=${blocks.size}")
 
                 val targetList = when {
@@ -175,12 +187,23 @@ class PaperTrailDiagnosticSmokeTest {
                     name.startsWith("az_shot_") || name.startsWith("h_") -> azPages
                     else -> pdfPages
                 }
+                fun headerFor(i: Int) = when {
+                    probe.headers.isEmpty() -> null
+                    blocks.size <= 1 -> if (i == 0) probe.headers.first() else null
+                    probe.headers.size == blocks.size -> probe.headers[i]
+                    else -> probe.headers.getOrNull(i)
+                }
                 for ((bIdx, b) in blocks.withIndex()) {
+                    val srcNo = headerFor(bIdx)?.number
                     val isDup = targetList.any { existing ->
-                        ConfidenceClassifier.areDuplicateQuestions(
-                            b.questionText, b.options,
-                            existing.extractedQuestion, existing.extractedOptions
-                        )
+                        if (srcNo != null && existing.sourceQuestionNumber != null) {
+                            srcNo == existing.sourceQuestionNumber
+                        } else {
+                            ConfidenceClassifier.areDuplicateQuestions(
+                                b.questionText, b.options,
+                                existing.extractedQuestion, existing.extractedOptions
+                            )
+                        }
                     }
                     report.appendLine("  [Block ${bIdx + 1}] dup=$isDup mode=${b.mode} type=${b.questionType} mean=${b.meanConfidence} reason=${b.reason}")
                     report.appendLine("    Q: ${b.questionText}")
@@ -193,8 +216,17 @@ class PaperTrailDiagnosticSmokeTest {
                                 projectId = if (name.startsWith("az_shot_")) "diag_az" else "diag_pdfs",
                                 questionNumber = targetList.size + 1,
                                 rawImagePath = rawFile.absolutePath,
-                                enhancedImagePath = enhFile.absolutePath,
-                                diagramCropPath = if (b.mode == ProcessingMode.HYBRID_DIAGRAM) diagPath else null,
+                                enhancedImagePath = if (b.attachFullPhoto && b.mode == ProcessingMode.IMAGE_FALLBACK && fullPhotoPath != null) {
+                                    fullPhotoPath
+                                } else enhFile.absolutePath,
+                                diagramCropPath = if (b.mode == ProcessingMode.HYBRID_DIAGRAM) {
+                                    when {
+                                        b.attachFullPhoto && fullPhotoPath != null -> fullPhotoPath
+                                        diagPath != null -> diagPath
+                                        b.attachFullImage -> enhFile.absolutePath
+                                        else -> null
+                                    }
+                                } else null,
                                 cropQuad = quad,
                                 relightFilter = RelightFilter.DOCUMENT_CRISP,
                                 mode = b.mode,
@@ -205,7 +237,9 @@ class PaperTrailDiagnosticSmokeTest {
                                 decisionReason = b.reason,
                                 compressedSizeBytes = enhanced.sizeBytes,
                                 createdAtMs = System.currentTimeMillis(),
-                                questionType = b.questionType
+                                questionType = b.questionType,
+                                sourceQuestionNumber = srcNo,
+                                sourceMarks = headerFor(bIdx)?.marks.orEmpty()
                             )
                         )
                     }

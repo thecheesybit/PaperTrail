@@ -96,6 +96,7 @@ internal object QuizChrome {
         if (answerBoxRegex.matches(t) && FuzzyText.near(t.substringBefore(':'), "answer")) {
             return Cleaned(Kind.ANSWER_BOX, "Answer:")
         }
+        if (isTimerToggleButton(t)) return Cleaned(Kind.DROP, "")
         if (isDroppable(t, squashed, reviewContext)) return Cleaned(Kind.DROP, "")
         t = t.trim()
         return Cleaned(Kind.CONTENT, t)
@@ -168,6 +169,33 @@ internal object QuizChrome {
 
     /** Removes `Time left h:mm:ss Hide` (and OCR variants) wherever it sits in the line. */
     private fun stripTimer(t: String): String {
+        stripLeadingTimeLeft(t)?.let { return it }
+        return stripTimerByClock(t)
+    }
+
+    /**
+     * `Time left 1:5530 Hde`, `Time left 1:55.36`, `lime lett 1:35:19 Hide`, `Time left 1:54`: when a
+     * line opens with the two timer words, drop them, the clock tokens after them and the Hide button.
+     */
+    private fun stripLeadingTimeLeft(t: String): String? {
+        val words = t.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        if (words.size < 2 || !isTimeWord(words[0]) || !isTimeWord(words[1])) return null
+        val w0 = FuzzyText.squash(words[0])
+        val w1 = FuzzyText.squash(words[1])
+        if (FuzzyText.editDistance(w0, "time") > 1 || FuzzyText.editDistance(w1, "left") > 1) return null
+        var i = 2
+        while (i < words.size && isClockToken(words[i])) i++
+        if (i == 2) return null
+        if (i < words.size && isHideWord(words[i])) i++
+        return words.drop(i).joinToString(" ")
+    }
+
+    private fun isClockToken(w: String): Boolean {
+        val digits = w.count { it.isDigit() }
+        return digits >= 1 && w.all { it.isDigit() || it in ":.;,|'" }
+    }
+
+    private fun stripTimerByClock(t: String): String {
         val match = timerRegex.find(t)
         if (match == null) {
             return if (t.length <= 12 && FuzzyText.near(t, "timeleft")) "" else t
@@ -182,6 +210,14 @@ internal object QuizChrome {
         if (!isTimer) return t
         val keptAfter = if (hideFollows) after.drop(1) else after
         return (keptBefore + keptAfter).joinToString(" ")
+    }
+
+    /** A line that is only the timer's `Hide`/`Show` toggle button (OCR variants such as `Hde`, `H1de`). */
+    fun isTimerToggleButton(t: String): Boolean {
+        val trimmed = t.trim()
+        if (trimmed.length > 5 || trimmed.contains(' ')) return false
+        val s = FuzzyText.squash(trimmed)
+        return s.length >= 3 && ((s[0] == 'h' && FuzzyText.editDistance(s, "hide") <= 1) || s == "show")
     }
 
     private fun isTimeWord(w: String): Boolean =

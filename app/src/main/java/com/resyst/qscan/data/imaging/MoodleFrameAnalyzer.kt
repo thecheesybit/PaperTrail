@@ -233,7 +233,10 @@ class MoodleFrameAnalyzer(
             )
         }
 
-        if (dedupGuardEnabled && knownHashes.isNotEmpty()) {
+        // A 64-bit picture hash cannot tell two Moodle questions with the same layout apart (real
+        // CET photos of different questions hash 0-4 bits apart), so it must never stop a capture.
+        // Repeats are removed after OCR instead, by Moodle question number or question text.
+        if (BLOCK_REPEATS_BY_PICTURE_HASH && dedupGuardEnabled && knownHashes.isNotEmpty()) {
             val liveHash = qualityAnalyzer.computeHash(bitmap, quad)
             if (qualityAnalyzer.isNearDuplicate(liveHash, knownHashes, maxDistance = DUPLICATE_MAX_DISTANCE)) {
                 stableSinceMs = 0L
@@ -373,6 +376,7 @@ class MoodleFrameAnalyzer(
         private const val TAG = "MoodleFrameAnalyzer"
         private const val SHARPNESS_PROXY_EDGE = 480
         const val DUPLICATE_MAX_DISTANCE = 3
+        const val BLOCK_REPEATS_BY_PICTURE_HASH = false
         private const val DUPLICATE_HINT_AFTER_MS = 3_000L
         private const val ANALYZE_INTERVAL_MS = 160L
         private const val CAPTURE_COOLDOWN_MS = 2_200L

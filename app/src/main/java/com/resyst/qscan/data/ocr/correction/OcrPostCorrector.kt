@@ -1,6 +1,7 @@
 package com.resyst.qscan.data.ocr.correction
 
 import android.content.Context
+import com.resyst.qscan.domain.classifier.QuestionParser
 import com.resyst.qscan.domain.model.OcrCorrection
 import com.resyst.qscan.domain.model.OcrLineResult
 import com.resyst.qscan.domain.model.OcrResult
@@ -43,16 +44,45 @@ class OcrPostCorrector(
 
         val kernedLines = ocrResult.lines.map(::mergeKernedDigits)
         val docVocab = buildDocVocabulary(kernedLines)
-        val allCorrections = mutableListOf<OcrCorrection>()
-        val updatedLines = kernedLines.map { line ->
-            correctLine(line, docVocab, allCorrections)
+        val perLineCorrections = kernedLines.map { mutableListOf<OcrCorrection>() }
+        val correctedLines = kernedLines.mapIndexed { idx, line ->
+            correctLine(line, docVocab, perLineCorrections[idx])
         }
+        // Never let a "correction" turn a line into a copy of another line. Quiz options are often
+        // deliberate near-spellings of each other ("Communicare" vs "Communicate"), and merging them
+        // would destroy the very distinction the question is testing.
+        val originalKeys = kernedLines.map { comparableKey(it.text) }
+        val correctedKeys = correctedLines.map { comparableKey(it.text) }
+        val updatedLines = correctedLines.mapIndexed { idx, line ->
+            val changed = perLineCorrections[idx].isNotEmpty()
+            val key = correctedKeys[idx]
+            val collides = changed && key.isNotEmpty() && correctedKeys.indices.any { other ->
+                other != idx && correctedKeys[other] == key && originalKeys[other] != originalKeys[idx]
+            }
+            if (collides) {
+                perLineCorrections[idx].clear()
+                kernedLines[idx]
+            } else {
+                line
+            }
+        }
+        val allCorrections = perLineCorrections.flatten()
         val updatedFullText = updatedLines.joinToString("\n") { it.text }
         return Result(
             ocrResult = OcrResult(lines = updatedLines, fullText = updatedFullText),
             corrections = allCorrections
         )
     }
+
+    private fun isProtectedLine(text: String): Boolean {
+        val t = text.trim()
+        if (QuestionParser.looksLikeOptionLine(t) || OPTION_ROW_PREFIX.containsMatchIn(t)) return true
+        return t.split(WHITESPACE).count { it.isNotEmpty() } <= SHORT_LINE_MAX_WORDS
+    }
+
+    /** Line text without a leading radio/option label, lowercased letters and digits only. */
+    private fun comparableKey(text: String): String =
+        text.trim().replace(OPTION_LABEL_PREFIX, "").lowercase().filter { it.isLetterOrDigit() }
 
     private fun mergeKernedDigits(line: OcrLineResult): OcrLineResult {
         if (line.words.size < 2) return line
@@ -115,6 +145,9 @@ class OcrPostCorrector(
         docVocab: Set<String>,
         outCorrections: MutableList<OcrCorrection>
     ): OcrLineResult {
+        // Answer options are names and deliberate near-misses (Moodle, WebCT, ATutor, Jargons,
+        // Communicare): "fixing" them changes the answer key. Only longer prose lines are corrected.
+        if (isProtectedLine(line.text)) return line
         val spans = tokenize(line)
         if (spans.isEmpty()) return line
 
@@ -172,6 +205,12 @@ class OcrPostCorrector(
         if (core.length <= C.ACRONYM_MAX_LENGTH && core.all { it.isUpperCase() }) return null
 
         val lower = core.lowercase()
+        // "commUnication": a stray capital inside a lowercase dictionary word.
+        if (core.length >= 5 && core[0].isLowerCase() && core.drop(1).any { it.isUpperCase() } &&
+            core.count { it.isUpperCase() } == 1 && dictionary.contains(lower)
+        ) {
+            return lower
+        }
         if (dictionary.contains(lower) || lower in docVocab) {
             // Fix leading double-uppercase OCR artifacts like "MUst" -> "Must".
             if (core.length >= 4 &&
@@ -290,6 +329,11 @@ class OcrPostCorrector(
     companion object {
         private const val FREQ_WEIGHT = 0.35
         private val TOKEN_REGEX = Regex("""\S+""")
+        private const val SHORT_LINE_MAX_WORDS = 4
+        private val WHITESPACE = Regex("""\s+""")
+        /** "Oa. ", "O 2. ", "0d. ", "Of. ", "a. ", "3) ": an option row with or without its radio ring. */
+        private val OPTION_ROW_PREFIX = Regex("""^(?:[Oo0○◯◉●□☐]\s*)?[A-Ha-h1-9lI][.),:]\s*\S""")
+        private val OPTION_LABEL_PREFIX = Regex("""^(?:[Oo0○◯◉●□☐]\s*)?[A-Ha-h1-6][.)\],:]?\s+""")
 
         /** Loads the bundled frequency dictionary and trimmed bigrams from Android assets. */
         fun fromAssets(context: Context): OcrPostCorrector {

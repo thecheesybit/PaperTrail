@@ -19,7 +19,7 @@ class QuizChromeAndParserFixesTest {
             listOf("Time left 1:59:26 Hide Q10. Using abbreviations in communication leads to which type of communication barrier O 1. Organisational O 3. Language/ Linguistic")
         )
         assertEquals(
-            "Using abbreviations in communication leads to which type of communication barrier",
+            "Q10. Using abbreviations in communication leads to which type of communication barrier",
             q1.questionText
         )
         assertEquals(listOf("1) Organisational", "3) Language/ Linguistic"), q1.options)
@@ -27,7 +27,7 @@ class QuizChromeAndParserFixesTest {
         val q2 = QuestionParser.parse(
             listOf("Time left 1:59:15 Hide Q3. The first language which we learn or speak as a child O1. Dialect Mother Tongue Jargon Vernacular Ptext page")
         )
-        assertEquals("The first language which we learn or speak as a child", q2.questionText)
+        assertEquals("Q3. The first language which we learn or speak as a child", q2.questionText)
         assertEquals(listOf("1) Dialect Mother Tongue Jargon Vernacular"), q2.options)
 
         val q6 = QuestionParser.parse(
@@ -48,7 +48,7 @@ class QuizChromeAndParserFixesTest {
         val q8 = QuestionParser.parse(
             listOf("lime loft :59:34 Hide", "Hide Q2. Types of words used for verbal communication?")
         )
-        assertEquals("Types of words used for verbal communication?", q8.questionText)
+        assertEquals("Q2. Types of words used for verbal communication?", q8.questionText)
     }
 
     @Test
@@ -78,7 +78,7 @@ class QuizChromeAndParserFixesTest {
                 "O 4. Communicate"
             )
         )
-        assertEquals("The origin of the word communication is _________", parsed.questionText)
+        assertEquals("Q1. The origin of the word communication is _________", parsed.questionText)
         assertEquals(
             listOf("1) Compute", "2) Computer", "3) Communicare", "4) Communicate"),
             parsed.options
@@ -144,7 +144,7 @@ class QuizChromeAndParserFixesTest {
         assertEquals(1, blocks.size)
         assertFalse(blocks[0].questionText.contains("Thursday"))
         assertFalse(blocks[0].questionText.contains("Finished"))
-        assertTrue(blocks[0].questionText.startsWith("Using abbreviations"))
+        assertTrue(blocks[0].questionText.startsWith("Q10. Using abbreviations"))
         assertEquals(4, blocks[0].options.size)
     }
 }

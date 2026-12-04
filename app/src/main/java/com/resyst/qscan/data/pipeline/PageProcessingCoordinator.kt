@@ -2,6 +2,7 @@ package com.resyst.qscan.data.pipeline
 
 import android.util.Log
 import androidx.room.withTransaction
+import com.resyst.qscan.data.imaging.CropExpansion
 import com.resyst.qscan.data.imaging.DiagramDetector
 import com.resyst.qscan.data.imaging.ImageEnhancer
 import com.resyst.qscan.data.imaging.ImageQualityAnalyzer
@@ -14,11 +15,14 @@ import com.resyst.qscan.data.local.db.deserializeCropQuad
 import com.resyst.qscan.data.local.db.deserializeOptions
 import com.resyst.qscan.data.local.db.correctionsToSerializedString
 import com.resyst.qscan.data.local.db.optionsToSerializedString
+import com.resyst.qscan.data.local.db.serialize
 import com.resyst.qscan.data.local.storage.ProjectFileManager
 import com.resyst.qscan.data.ocr.LocalOcrEngine
 import com.resyst.qscan.data.ocr.correction.OcrPostCorrector
 import com.resyst.qscan.domain.classifier.ConfidenceClassifier
+import com.resyst.qscan.domain.classifier.MoodlePageLayout
 import com.resyst.qscan.domain.classifier.QuestionParser
+import com.resyst.qscan.domain.model.CropQuad
 import com.resyst.qscan.domain.model.OcrCorrection
 import com.resyst.qscan.domain.model.OcrResult
 import com.resyst.qscan.domain.model.ProcessingMode
@@ -53,6 +57,7 @@ class PageProcessingCoordinator(
     private val diagramDetector: DiagramDetector,
     private val ocrCorrector: Lazy<OcrPostCorrector>? = null
 ) {
+    private val layoutProbe = PageLayoutProbe(imageEnhancer, ocrEngine)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(2))
     private val channel = Channel<String>(Channel.UNLIMITED)
     private val jobOptions = ConcurrentHashMap<String, JobOptions>()
@@ -70,13 +75,27 @@ class PageProcessingCoordinator(
         val diagramOwner: ConfidenceClassifier.ClassificationResult?,
         val diagramCropPath: String?,
         val blockCropPaths: List<String?>,
+        /** Uncropped, oriented copy of the capture for blocks whose card crop looks incomplete. */
+        val fullPhotoPath: String?,
         val enhancedFile: File,
         val sizeBytes: Long,
         val quality: QualityMetrics,
-        val corrections: List<OcrCorrection>
+        val corrections: List<OcrCorrection>,
+        /** Crop actually used (the text-anchored Moodle region when found, else the stored quad). */
+        val effectiveQuad: CropQuad,
+        /** Moodle "Question N" headers found on the photo, top to bottom. */
+        val headers: List<MoodlePageLayout.Header>
     ) {
+        /** The Moodle header that belongs to block [index] of this photo, if it can be matched. */
+        fun headerFor(index: Int): MoodlePageLayout.Header? = when {
+            headers.isEmpty() -> null
+            blocks.size <= 1 -> if (index == 0) headers.first() else null
+            headers.size == blocks.size -> headers[index]
+            else -> headers.getOrNull(index)
+        }
+
         fun createdPaths(): List<String> =
-            listOfNotNull(enhancedFile.absolutePath, diagramCropPath) + blockCropPaths.filterNotNull()
+            listOfNotNull(enhancedFile.absolutePath, diagramCropPath, fullPhotoPath) + blockCropPaths.filterNotNull()
     }
 
     init {
@@ -166,7 +185,7 @@ class PageProcessingCoordinator(
         }
 
         try {
-            val imaging = runImaging(initialEntity)
+            val imaging = runImaging(initialEntity, opts.reprocess)
             val candidates = try {
                 commit(initialEntity, opts, imaging)
             } catch (t: Throwable) {
@@ -222,13 +241,17 @@ class PageProcessingCoordinator(
     // Imaging stage
     // ---------------------------------------------------------------------------------------------
 
-    private suspend fun runImaging(entity: QuestionPageEntity): Imaging {
+    private suspend fun runImaging(entity: QuestionPageEntity, reprocess: Boolean): Imaging {
         val pageId = entity.id
         val rawFile = File(entity.rawImagePath)
         if (!rawFile.exists()) {
             error("Raw capture file not found")
         }
-        val cropQuad = deserializeCropQuad(entity.cropQuadSerialized)
+        val storedQuad = deserializeCropQuad(entity.cropQuadSerialized)
+        // Read the whole photo once for Moodle landmarks. On a first pass the text-anchored region
+        // replaces the colour-based card crop; a re-run keeps the stored (possibly hand-edited) crop.
+        val probe = layoutProbe.probe(rawFile)
+        val cropQuad = if (!reprocess && probe.quad != null) probe.quad else storedQuad
         val filter = runCatching { RelightFilter.valueOf(entity.relightFilter) }
             .getOrDefault(RelightFilter.DOCUMENT_CRISP)
         val runTag = java.lang.Long.toString(System.currentTimeMillis(), 36)
@@ -283,21 +306,55 @@ class PageProcessingCoordinator(
                 diagramCropPath = diagFile.absolutePath
             }
             val blockCropPaths = buildFallbackBlockCrops(entity, classifiedBlocks, ocrResult, processed.bitmap, extraFiles, runTag)
+            val fullPhotoPath = if (classifiedBlocks.any { it.attachFullPhoto }) {
+                saveFullPhoto(entity, rawFile, cropQuad, filter, runTag, extraFiles)
+            } else {
+                null
+            }
             success = true
             return Imaging(
                 blocks = classifiedBlocks,
                 diagramOwner = diagramOwner,
                 diagramCropPath = diagramCropPath,
                 blockCropPaths = blockCropPaths,
+                fullPhotoPath = fullPhotoPath,
                 enhancedFile = enhancedFile,
                 sizeBytes = finalSizeBytes,
                 quality = quality,
-                corrections = pageCorrections
+                corrections = pageCorrections,
+                effectiveQuad = cropQuad,
+                headers = probe.headers
             )
         } finally {
             processed.recycle()
             if (!success) (extraFiles + enhancedFile.absolutePath).forEach { fileManager.deleteFileIfExists(it) }
         }
+    }
+
+    /** Saves a widened crop of the capture (see [CropExpansion]) for pages whose card crop looks incomplete. */
+    private fun saveFullPhoto(
+        entity: QuestionPageEntity,
+        rawFile: File,
+        cropQuad: CropQuad,
+        filter: RelightFilter,
+        runTag: String,
+        createdFiles: MutableList<String>
+    ): String? = try {
+        val file = fileManager.createProcessedFile(entity.projectId, entity.id, "photo_$runTag")
+        createdFiles += file.absolutePath
+        imageEnhancer.processAndCompress(
+            rawFile = rawFile,
+            cropQuad = CropExpansion.expanded(cropQuad),
+            filter = filter,
+            outFile = file,
+            maxBytes = FULL_PHOTO_MAX_BYTES
+        ).recycle()
+        file.absolutePath
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (t: Throwable) {
+        Log.e(TAG, "Full-photo copy failed for page ${entity.id}; keeping the card crop", t)
+        null
     }
 
     /**
@@ -449,7 +506,7 @@ class PageProcessingCoordinator(
                         rawImagePath = latest.rawImagePath,
                         enhancedImagePath = enhancedPath,
                         diagramCropPath = diagPath,
-                        cropQuadSerialized = latest.cropQuadSerialized,
+                        cropQuadSerialized = img.effectiveQuad.serialize(),
                         relightFilter = latest.relightFilter,
                         mode = block.mode.name,
                         extractedQuestion = block.questionText,
@@ -467,7 +524,9 @@ class PageProcessingCoordinator(
                         perceptualHash = hash,
                         blockIndex = indexed.index,
                         userEdited = false,
-                        correctionsSerialized = correctionsToSerializedString(blockCorrections(block, img.corrections))
+                        correctionsSerialized = correctionsToSerializedString(blockCorrections(block, img.corrections)),
+                        sourceQuestionNumber = img.headerFor(indexed.index)?.number,
+                        sourceMarks = img.headerFor(indexed.index)?.marks.orEmpty()
                     )
                 )
             }
@@ -489,13 +548,20 @@ class PageProcessingCoordinator(
         }
         return blocks.filter { indexed ->
             val block = indexed.value
+            val number = img.headerFor(indexed.index)?.number
             val match = existingOtherPages.firstOrNull { existing ->
-                ConfidenceClassifier.areDuplicateQuestions(
-                    stemA = block.questionText,
-                    optionsA = block.options,
-                    stemB = existing.extractedQuestion,
-                    optionsB = deserializeOptions(existing.extractedOptionsSerialized)
-                )
+                val other = existing.sourceQuestionNumber
+                if (number != null && other != null) {
+                    // Moodle numbers decide: the same question asked twice in one quiz is two entries.
+                    number == other
+                } else {
+                    ConfidenceClassifier.areDuplicateQuestions(
+                        stemA = block.questionText,
+                        optionsA = block.options,
+                        stemB = existing.extractedQuestion,
+                        optionsB = deserializeOptions(existing.extractedOptionsSerialized)
+                    )
+                }
             } ?: return@filter true
 
             val existingStructured = match.mode == ProcessingMode.TEXT_EXTRACTED.name ||
@@ -510,7 +576,7 @@ class PageProcessingCoordinator(
                         rawImagePath = latest.rawImagePath,
                         enhancedImagePath = enhancedPath,
                         diagramCropPath = diagPath,
-                        cropQuadSerialized = latest.cropQuadSerialized,
+                        cropQuadSerialized = img.effectiveQuad.serialize(),
                         relightFilter = latest.relightFilter,
                         mode = block.mode.name,
                         questionType = block.questionType.name,
@@ -524,7 +590,9 @@ class PageProcessingCoordinator(
                         blurScore = img.quality.laplacianVariance,
                         perceptualHash = effectiveHash(latest, img),
                         blockIndex = indexed.index,
-                        correctionsSerialized = correctionsToSerializedString(blockCorrections(block, img.corrections))
+                        correctionsSerialized = correctionsToSerializedString(blockCorrections(block, img.corrections)),
+                        sourceQuestionNumber = img.headerFor(indexed.index)?.number ?: match.sourceQuestionNumber,
+                        sourceMarks = img.headerFor(indexed.index)?.marks ?: match.sourceMarks
                     )
                 )
             } else {
@@ -571,7 +639,10 @@ class PageProcessingCoordinator(
                 target.correctionsSerialized
             } else {
                 correctionsToSerializedString(blockCorrections(block, img.corrections))
-            }
+            },
+            cropQuadSerialized = img.effectiveQuad.serialize(),
+            sourceQuestionNumber = img.headerFor(blockIndex)?.number ?: target.sourceQuestionNumber,
+            sourceMarks = img.headerFor(blockIndex)?.marks ?: target.sourceMarks
         )
     }
 
@@ -600,8 +671,17 @@ class PageProcessingCoordinator(
         block: ConfidenceClassifier.ClassificationResult,
         img: Imaging
     ): Pair<String, String?> {
-        val enhanced = img.blockCropPaths.getOrNull(index) ?: img.enhancedFile.absolutePath
-        val diag = if (block === img.diagramOwner) img.diagramCropPath else null
+        val cropOrPage = img.blockCropPaths.getOrNull(index) ?: img.enhancedFile.absolutePath
+        val fullPhoto = img.fullPhotoPath?.takeIf { block.attachFullPhoto }
+        // An image-only page shows its "enhanced" image, so the full photo replaces the crop there.
+        val enhanced = if (fullPhoto != null && block.mode == ProcessingMode.IMAGE_FALLBACK) fullPhoto else cropOrPage
+        val diag = when {
+            fullPhoto != null && block.mode == ProcessingMode.HYBRID_DIAGRAM -> fullPhoto
+            block === img.diagramOwner && img.diagramCropPath != null -> img.diagramCropPath
+            // No diagram crop, but the text has unreadable symbols or merged options: attach the card photo.
+            block.attachFullImage && block.mode == ProcessingMode.HYBRID_DIAGRAM -> cropOrPage
+            else -> null
+        }
         return enhanced to diag
     }
 
@@ -650,6 +730,7 @@ class PageProcessingCoordinator(
     private companion object {
         const val TAG = "QScanPipeline"
         const val BLOCK_CROP_MAX_BYTES = 350_000L
+        const val FULL_PHOTO_MAX_BYTES = 450_000L
         val WORD_BOUNDARY_REGEX = Regex("""[a-z0-9]+""")
     }
 }

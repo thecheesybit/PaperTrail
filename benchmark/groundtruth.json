@@ -670,6 +670,51 @@
     ],
     "allow": "a b c d"
    }
+  ],
+  "real_quiz_hd_q1.jpg": [
+   {
+    "stem": "A computer network refers to a collection of computers and devices linked together to share information, resources, and services. This interconnection enables communication, data sharing, and collaboration among the devices within the network.",
+    "options": [
+     "True",
+     "False"
+    ]
+   }
+  ],
+  "real_quiz_hd_q2.jpg": [
+   {
+    "stem": "Question text (Sin θ)/(Cos θ)",
+    "options": [
+     "Option C",
+     "Option B",
+     "Option A",
+     "Option D"
+    ],
+    "accept": "0"
+   }
+  ],
+  "real_quiz_hd_q3.jpg": [
+   {
+    "stem": "Q10. Using abbreviations in communication leads to which type of communication barrier",
+    "options": [
+     "1. Language/ Linguistic",
+     "2. Cultural",
+     "3. Physical",
+     "4. Organisational"
+    ],
+    "allow": "1 2 3 4"
+   }
+  ],
+  "real_quiz_hd_q4.jpg": [
+   {
+    "stem": "Q1. The origin of the word communication is _________",
+    "options": [
+     "1. Compute",
+     "2. Computer",
+     "3. Communicare",
+     "4. Communicate"
+    ],
+    "allow": "1 2 3 4"
+   }
   ]
  }
 }

@@ -12,4 +12,10 @@ object MigrationSql {
     val MIGRATION_3_4: List<String> = listOf(
         "ALTER TABLE question_pages ADD COLUMN correctionsSerialized TEXT NOT NULL DEFAULT ''"
     )
+
+    /** v4 -> v5: Moodle question number and marks read from the photo's info box. */
+    val MIGRATION_4_5: List<String> = listOf(
+        "ALTER TABLE question_pages ADD COLUMN sourceQuestionNumber INTEGER",
+        "ALTER TABLE question_pages ADD COLUMN sourceMarks TEXT NOT NULL DEFAULT ''"
+    )
 }

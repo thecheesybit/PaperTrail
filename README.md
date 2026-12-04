@@ -1,6 +1,6 @@
 # PaperTrail
 
-PaperTrail is an Android app (package `com.resyst.qscan`, version 2.1.0) that turns photos of exam and quiz screens, especially Moodle quizzes, into clean, AI-readable PDFs. You capture each question with the camera or import it from the gallery. The app crops, enhances and reads it on the device with ML Kit, parses the stem and options, and exports a flow-packed A4 PDF with real, selectable text. Questions whose text cannot be read reliably fall back to the cropped image.
+PaperTrail is an Android app (package `com.resyst.qscan`, version 2.3.0) that turns photos of exam and quiz screens, especially Moodle quizzes, into clean, AI-readable PDFs. You capture each question with the camera or import it from the gallery. The app crops, enhances and reads it on the device with ML Kit, parses the stem and options, and exports a flow-packed A4 PDF with real, selectable text. Questions whose text cannot be read reliably fall back to the cropped image.
 
 Repository: https://github.com/thecheesybit/PaperTrail
 
@@ -262,6 +262,27 @@ Instrumented: `app/src/androidTest/.../PaperTrailDiagnosticSmokeTest.kt` runs th
 More updater cases are in [docs/SELF-UPDATE.md](docs/SELF-UPDATE.md).
 
 ## Changelog
+
+### 2.3.0 (versionCode 5)
+
+- Added: crop from the page text. The whole photo is read once and the question is located from Moodle's own landmarks: the "Question N / Marked out of" info box, the timer, the quiz-navigation panel and the Previous/Next buttons. The colour crop is the fallback.
+- Added: Moodle question number and marks are read from each photo (database v5). The PDF is ordered and numbered like Moodle's "Attempt review" page, e.g. "Question 2 [Single Choice] (Marks: 2.00)". Two photos of the same Moodle number count as one question.
+- Changed: options print with Moodle's labels (a., b. / 1., 2.). Moodle's "Q10." label stays in the question text. No per-question "Direction:" lines and no yellow highlights.
+- Fixed: the spelling fixer no longer changes options or short lines. It had turned Moodle into Model, WebCT into Web, ATutor into Tutor and Jargons into Jargon.
+- Fixed: the picture-fingerprint duplicate guard no longer blocks auto-capture. Different questions with the same layout looked identical to it, so a question could be silently skipped.
+- Fixed: the parser now handles the following.
+  - Timer variants (`1:5530 Hde`, `1:55.36`).
+  - Sidebar text glued onto lines.
+  - Junk before `Q4.`.
+  - `QI0` read for `Q10`.
+  - `Ol.` read for option 1.
+  - The fill-in blank misread as "of".
+
+### 2.2.0 (versionCode 4)
+
+- Fixed: a correction can no longer make two options identical ("Communicare" stayed distinct from "Communicate").
+- Fixed: a standalone `Hide` button, debris after `Select one:`, and dotless `Oa`/`Ob` radio options are now handled, and fill-in-the-blank stems keep their blank.
+- Added: questions with unreadable symbols, or with a crop that looks cut off, carry their photo in the PDF. Broken fragments of one question merge into a single page.
 
 ### 2.1.0 (versionCode 3)
 

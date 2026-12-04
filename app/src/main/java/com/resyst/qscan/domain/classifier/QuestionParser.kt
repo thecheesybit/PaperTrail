@@ -116,6 +116,9 @@ object QuestionParser {
     private val radioPrefixedOptionRegex = Regex(
         """^([Oo0QqCcGgDde@©®□☐☑☒○◉●◎◯\-\*])(\s*)([A-Ha-h1-6])([\)\.\,])(\s+|(?=[A-Z0-9]))(.+)$"""
     )
+    private val dotlessSequentialLetterOptionRegex = Regex(
+        """^([Oo0○◯])\s?([a-h])\s+([A-Z0-9].+)$"""
+    )
     private val dotlessSequentialDigitOptionRegex = Regex(
         """^([Oo0])\s*([2-6])\s+([A-Z0-9].+)$"""
     )
@@ -134,7 +137,7 @@ object QuestionParser {
     )
 
     private val leadingQuestionPrefixRegex = Regex(
-        """^(?:(?:[QG]?uest[io]+n\s+\d+\s*[-:.)]\s*|Q\s*\d+\s*[-:.)]\s*|\d+\s*[.)]\s+(?=\p{L}))|Marked\s+[oc]u[lt]\s+[oc]f?[lt]?\s+(?:\d+(?:\.\d+)?\s+)?|00\s+)""",
+        """^(?:(?:[QG]?uest[io]+n\s+\d+\s*[-:.)]\s*|\d+\s*[.)]\s+(?=\p{L}))|Marked\s+[oc]u[lt]\s+[oc]f?[lt]?\s+(?:\d+(?:\.\d+)?\s+)?|00\s+)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -273,7 +276,16 @@ object QuestionParser {
         if (ocrLines.isEmpty()) return emptyList()
 
         val reviewContext = QuizChrome.hasReviewContext(ocrLines.map { it.text })
-        val preprocessed = ocrLines.flatMap { line ->
+        val topMost = ocrLines.minByOrNull { it.box.top }
+        val preprocessed = ocrLines.mapNotNull { raw ->
+            val cleanedText = cleanOcrLineText(raw.text)
+            when {
+                cleanedText.isEmpty() -> null
+                // "Tirne": the clipped "Time left" box at the very top edge of the crop.
+                raw === topMost && isClippedTimerWord(cleanedText) -> null
+                else -> reinterpretFragment(raw.copy(text = cleanedText))
+            }
+        }.flatMap { line ->
             val cleaned = QuizChrome.clean(line.text, reviewContext)
             val text = when (cleaned.kind) {
                 QuizChrome.Kind.CONTENT -> stripTrailingNavChrome(cleaned.text)
@@ -339,6 +351,9 @@ object QuestionParser {
         var hasSelectOneChrome = false
         var hasAnswerBoxChrome = false
 
+        // Between a "Select one:" cue and the first option only option rows are expected; tiny OCR debris
+        // there (a blank "______" read as "of", a radio ring read as "o") must not glue onto the stem.
+        var awaitingFirstOptionAfterCue = false
         val expandedEntries = nonEmptyEntries.flatMap { entry ->
             val cleaned = QuizChrome.clean(entry.text, reviewContext)
             when (cleaned.kind) {
@@ -346,10 +361,12 @@ object QuestionParser {
                 QuizChrome.Kind.QUESTION_HEADER -> emptyList()
                 QuizChrome.Kind.SELECT_ONE -> {
                     hasSelectOneChrome = true
+                    awaitingFirstOptionAfterCue = true
                     emptyList()
                 }
                 QuizChrome.Kind.SELECT_MULTI -> {
                     hasSelectMultiChrome = true
+                    awaitingFirstOptionAfterCue = true
                     emptyList()
                 }
                 QuizChrome.Kind.ANSWER_BOX -> {
@@ -360,8 +377,16 @@ object QuestionParser {
                     val text = stripTrailingNavChrome(cleaned.text)
                     val parts = splitInlineRadioOptions(text)
                     parts.mapIndexedNotNull { idx, part ->
-                        if (isChromeLine(part)) null
-                        else LineEntry(part, largeGapBefore = entry.largeGapBefore && idx == 0)
+                        when {
+                            isChromeLine(part) -> null
+                            awaitingFirstOptionAfterCue && isOptionCueDebris(part) -> null
+                            else -> {
+                                if (awaitingFirstOptionAfterCue && isOptionOrChoiceLine(part)) {
+                                    awaitingFirstOptionAfterCue = false
+                                }
+                                LineEntry(part, largeGapBefore = entry.largeGapBefore && idx == 0)
+                            }
+                        }
                     }
                 }
             }
@@ -394,9 +419,14 @@ object QuestionParser {
         }
 
         val rawStem = questionLines.joinToString(" ").trim()
-        val cleanedStem = leadingQuestionPrefixRegex.replaceFirst(rawStem, "")
-            .replace(trailingMarkedChromeRegex, "")
-            .trim()
+        val cleanedStem = withBlankMarker(
+            normalizeMoodleLabel(
+                leadingQuestionPrefixRegex.replaceFirst(stripLeadingDebris(rawStem), "")
+                    .replace(trailingMarkedChromeRegex, "")
+                    .trim()
+            ),
+            hasOptions = options.size >= 2
+        )
 
         val hasMultiSelectHint = hasSelectMultiChrome || rawLines.any(::isMultiSelectPrompt)
         val hasExplicitChoiceOverride = hasSelectOneChrome || hasSelectMultiChrome || rawLines.any { line ->
@@ -422,6 +452,87 @@ object QuestionParser {
                 (options.size == 1 || (options.isEmpty() && hasTrailingOptionRows(questionLines)))
         )
     }
+
+    private val leadingDebrisBeforeLabelRegex = Regex("""^[^\p{L}\p{N}]*(?:\p{L}\s+)?(?=Q\s?[0-9IlOD|]{1,3}[.)]\s)""")
+    private val leadingPunctuationRegex = Regex("""^[:;,.|\-–—]+\s*""")
+    private val moodleLabelRegex = Regex("""^Q\s?([0-9IlOD|]{1,3})([.)])\s""")
+    private val sidebarPhraseRegex = Regex(
+        """\s*\b(?:Not\s*yet\s*answered|Not\s*answered|Answer\s*saved)\b\s*""",
+        RegexOption.IGNORE_CASE
+    )
+    private val trailingFlagIconRegex = Regex("""\s+[P¶F]\s*F?[l1i]?[oa]g\s*$""")
+    private val radioOneRegex = Regex("""^([Oo0]\s?)[lI|]([.,)]\s)""")
+    private val underlineLikeRegex = Regex("""^(?:of|o|oo|_+|-{2,}|—+|…+)$""", RegexOption.IGNORE_CASE)
+    private val tinyDebrisRegex = Regex("""^[a-z]{1,2}$""")
+
+    /** ": Q4. Which…" / "i Q6. What…": a stray glyph before Moodle's own question label. */
+    private fun stripLeadingDebris(stem: String): String {
+        val t = stem.trim()
+        val noDebris = leadingDebrisBeforeLabelRegex.replaceFirst(t, "")
+        return leadingPunctuationRegex.replaceFirst(noDebris, "")
+    }
+
+    /** OCR of Moodle's "Q10." label: "QI0." / "QID." / "Q1O." -> "Q10."; leaves real words alone. */
+    private fun normalizeMoodleLabel(stem: String): String {
+        val m = moodleLabelRegex.find(stem) ?: return stem
+        val digits = m.groupValues[1].map { c ->
+            when (c) {
+                'I', 'l', '|' -> '1'
+                'O', 'D' -> '0'
+                else -> c
+            }
+        }.joinToString("")
+        if (digits.none { it.isDigit() } || digits.length > 3) return stem
+        return "Q$digits${m.groupValues[2]} " + stem.substring(m.range.last + 1)
+    }
+
+    /** Line-level clean-up shared by both parse paths (before row merging). */
+    internal fun cleanOcrLineText(text: String): String =
+        text.replace(sidebarPhraseRegex, " ").replace(trailingFlagIconRegex, "").trim()
+
+    private fun isClippedTimerWord(text: String): Boolean {
+        val s = FuzzyText.squash(text)
+        return text.trim().length <= 6 && s.length >= 3 && FuzzyText.editDistance(s, "time") <= 2
+    }
+
+    /** "Ol. Expressions" is radio + "1." with the digit read as a lowercase L. */
+    private fun normalizeRadioOne(line: String): String = radioOneRegex.replaceFirst(line, "$11$2")
+
+    /**
+     * A wide, short OCR fragment such as "of" under a stem is Moodle's fill-in blank `______`, and a
+     * lone lowercase scrap ("o", "ag") between rows is radio-ring or button debris.
+     */
+    private fun reinterpretFragment(line: OcrLineResult): OcrLineResult? {
+        val t = line.text.trim()
+        val w = (line.box.right - line.box.left).coerceAtLeast(1)
+        val h = (line.box.bottom - line.box.top).coerceAtLeast(1)
+        if (underlineLikeRegex.matches(t) && w >= h * 3f) return line.copy(text = "______")
+        if (tinyDebrisRegex.matches(t) && !isOptionOrChoiceLine(t)) return null
+        return line
+    }
+
+    /** Short OCR fragment that is not an option row: at most 3 characters and no option label. */
+    private fun isOptionCueDebris(line: String): Boolean {
+        val t = line.trim()
+        return t.length <= 3 && !isOptionOrChoiceLine(t) && !t.any { it.isDigit() }
+    }
+
+    /**
+     * Fill-in-the-blank stems ("The origin of the word communication is ______") lose their underline in
+     * OCR. When an option question's stem ends on a word that cannot end a sentence, put the blank back.
+     */
+    private fun withBlankMarker(stem: String, hasOptions: Boolean): String {
+        if (!hasOptions || stem.isEmpty()) return stem
+        if (stem.endsWith("_")) return stem
+        val last = stem.trimEnd().split(whitespaceRunRegex).lastOrNull()?.lowercase() ?: return stem
+        if (last.any { !it.isLetter() }) return stem
+        return if (last in blankLeadingWords) "$stem ______" else stem
+    }
+
+    private val blankLeadingWords = setOf(
+        "is", "are", "was", "were", "be", "the", "a", "an", "of", "to", "by", "as", "called", "known",
+        "termed", "named", "and", "or", "than", "into", "from", "with", "for", "in", "on", "at"
+    )
 
     private fun isMultiSelectPrompt(line: String): Boolean = multiSelectPromptRegex.containsMatchIn(line.trim())
 
@@ -452,7 +563,7 @@ object QuestionParser {
         private var questionGluedToNumberedRun = false
 
         fun accept(entry: LineEntry) {
-            val line = entry.text
+            val line = normalizeRadioOne(entry.text)
             val emptyLabel = emptyOptionLabel(line)
             if (emptyLabel != null) {
                 flushPendingAsBroken()
@@ -463,6 +574,7 @@ object QuestionParser {
             val optionMatch = when {
                 isFirstStemLine && numberedPrefixOnlyRegex.matches(line) -> null
                 else -> matchOption(line) ?: matchDotlessSequentialDigitOption(line)
+                    ?: matchDotlessSequentialLetterOption(line)
             }
             val pending = pendingLabel
             when {
@@ -528,6 +640,19 @@ object QuestionParser {
         private fun flushPendingAsBroken() {
             if (pendingLabel != null) brokenCount++
             pendingLabel = null
+        }
+
+        /** `Oa The physical casing` / `Ob A type of` (radio ring + letter, delimiter lost) in a,b,c order. */
+        private fun matchDotlessSequentialLetterOption(line: String): OptionMatch? {
+            val m = dotlessSequentialLetterOptionRegex.matchEntire(line) ?: return null
+            val labelChar = m.groupValues[2][0].uppercaseChar()
+            val expected = when {
+                options.isEmpty() -> 'A'
+                optionLabels.all { it.isLetter() } -> optionLabels.last().uppercaseChar() + 1
+                else -> return null
+            }
+            if (labelChar != expected) return null
+            return OptionMatch(glyph = m.groupValues[1], label = labelChar.toString(), body = m.groupValues[3].trim())
         }
 
         private fun matchDotlessSequentialDigitOption(line: String): OptionMatch? {

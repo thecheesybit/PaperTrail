@@ -18,7 +18,11 @@ object AgentInstructions {
             "questions above. Every question is numbered (Question 1, 2, 3, ...) and its type " +
             "is shown in brackets: [Single Choice], [Multi-Select], [True/False], [Matching], " +
             "[Short Answer] or [Essay/Cloze]. A question with no tag is treated as Single Choice " +
-            "when it has options, otherwise as Short Answer.",
+            "when it has options, otherwise as Short Answer. When a question also shows a photo " +
+            "of the screen, or is only a photo, the photo is the source of truth: read symbols, " +
+            "formulas and options from it wherever the typed text differs or looks garbled. " +
+            "Questions carry Moodle's own number where it was visible on the photo (so they match " +
+            "the quiz's review page), and options keep Moodle's labels (a., b., ... or 1., 2., ...).",
         "You may spawn exactly 3 agents:",
         "$BULLET Orchestrator: Claude Opus 5.5 (claude-opus-5-5), medium effort.",
         "$BULLET Worker: Claude Sonnet 5.5 (claude-sonnet-5-5), medium effort.",

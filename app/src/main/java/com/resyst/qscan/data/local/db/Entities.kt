@@ -66,7 +66,11 @@ data class QuestionPageEntity(
     val perceptualHash: Long = 0L,
     val blockIndex: Int = 0,
     val userEdited: Boolean = false,
-    val correctionsSerialized: String = ""
+    val correctionsSerialized: String = "",
+    /** Moodle's own "Question N" read from the info box on the photo; null when not visible. */
+    val sourceQuestionNumber: Int? = null,
+    /** Moodle "Marked out of" value as printed ("2.00"); empty when not visible. */
+    val sourceMarks: String = ""
 )
 
 /** Room entity representing a compiled PDF output record. */
@@ -147,7 +151,9 @@ fun QuestionPageEntity.toDomain(): QuestionPage = QuestionPage(
     perceptualHash = perceptualHash,
     blockIndex = blockIndex,
     userEdited = userEdited,
-    corrections = deserializeCorrections(correctionsSerialized)
+    corrections = deserializeCorrections(correctionsSerialized),
+    sourceQuestionNumber = sourceQuestionNumber,
+    sourceMarks = sourceMarks
 )
 
 /** Maps a domain [QuestionPage] to a [QuestionPageEntity]. */
@@ -176,7 +182,9 @@ fun QuestionPage.toEntity(): QuestionPageEntity = QuestionPageEntity(
     perceptualHash = perceptualHash,
     blockIndex = blockIndex,
     userEdited = userEdited,
-    correctionsSerialized = correctionsToSerializedString(corrections)
+    correctionsSerialized = correctionsToSerializedString(corrections),
+    sourceQuestionNumber = sourceQuestionNumber,
+    sourceMarks = sourceMarks
 )
 
 /** Maps a [GeneratedPdfEntity] to the domain [GeneratedPdf] model. */

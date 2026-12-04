@@ -38,7 +38,7 @@ class ClassifierAndParserTest {
         val result = ConfidenceClassifier.classify(ocrLines)
 
         assertEquals(ProcessingMode.TEXT_EXTRACTED, result.mode)
-        assertEquals("Which data structure uses LIFO ordering?", result.questionText)
+        assertEquals("Q1. Which data structure uses LIFO ordering?", result.questionText)
         assertEquals(listOf("A) Queue", "B) Stack", "C) Heap", "D) Graph"), result.options)
         assertTrue(result.meanConfidence >= 0.90f)
         assertEquals(0.92f, result.minConfidence, 0.0001f)
@@ -361,7 +361,7 @@ class ClassifierAndParserTest {
 
         val classified = ConfidenceClassifier.classify(ocrLines)
         assertEquals(ProcessingMode.TEXT_EXTRACTED, classified.mode)
-        assertEquals("What is the value of the highlighted expression?", classified.questionText)
+        assertEquals("Q1. What is the value of the highlighted expression?", classified.questionText)
         assertEquals(listOf("A) 119", "B) 10", "C) 24", "D) 42"), classified.options)
 
         val variantLines = listOf(

@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.resyst.qscan.data.imaging.MoodleFrameAnalyzer
 import com.resyst.qscan.data.imaging.DocumentCropDetector
 import com.resyst.qscan.data.imaging.GalleryImporter
 import com.resyst.qscan.data.imaging.ImageCompressor
@@ -350,7 +351,8 @@ class CaptureViewModel(
                     showWarning(BLUR_WARNING_MESSAGE)
                     return@launch
                 }
-                if (replacePageId == null &&
+                if (MoodleFrameAnalyzer.BLOCK_REPEATS_BY_PICTURE_HASH &&
+                    replacePageId == null &&
                     _activeDropdownPageId.value == null &&
                     dropdownForPageId == null &&
                     dedupGuardEnabled.value &&
@@ -461,7 +463,8 @@ class CaptureViewModel(
                     return@launch
                 }
 
-                if (replacePageId == null &&
+                if (MoodleFrameAnalyzer.BLOCK_REPEATS_BY_PICTURE_HASH &&
+                    replacePageId == null &&
                     dedupGuardEnabled.value &&
                     metrics.dHash != 0L &&
                     qualityAnalyzer.isNearDuplicate(metrics.dHash, knownHashes.value)

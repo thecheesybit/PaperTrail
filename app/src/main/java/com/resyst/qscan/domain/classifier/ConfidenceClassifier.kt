@@ -34,7 +34,14 @@ object ConfidenceClassifier {
         val meanConfidence: Float,
         val minConfidence: Float,
         val reason: String,
-        val questionType: QuestionType
+        val questionType: QuestionType,
+        /** Text is usable but not fully trustworthy: show the whole question photo next to it in the PDF. */
+        val attachFullImage: Boolean = false,
+        /**
+         * The card crop itself looks incomplete (no or one option, options starting at "b"): the PDF must
+         * show the original uncropped photo so nothing the crop cut off is lost from the answer key.
+         */
+        val attachFullPhoto: Boolean = false
     )
 
     /** Evaluates an [OcrResult] and optional [diagramBox] into a [ClassificationResult]. */
@@ -76,6 +83,25 @@ object ConfidenceClassifier {
         }
 
         if (rawResults.size <= 1) return rawResults
+
+        // Several broken fragments and no complete question: this is ONE question whose crop or OCR fell
+        // apart (e.g. options a/c lost their labels). Keep it as a single page backed by the full photo so
+        // the question count, and therefore the answer-key numbering, stays right.
+        if (rawResults.all { it.mode == ProcessingMode.IMAGE_FALLBACK && it.options.size <= 1 }) {
+            val first = rawResults.first()
+            return listOf(
+                first.copy(
+                    questionText = rawResults.joinToString(" ") { it.questionText }.trim(),
+                    options = rawResults.flatMap { it.options },
+                    meanConfidence = rawResults.map { it.meanConfidence }.average().toFloat(),
+                    minConfidence = rawResults.minOf { it.minConfidence },
+                    reason = "Fallback to full photo: ${rawResults.size} incomplete fragments of one question",
+                    questionType = QuestionType.UNKNOWN,
+                    attachFullImage = false,
+                    attachFullPhoto = true
+                )
+            )
+        }
 
         val hasStructured = rawResults.any {
             it.mode == ProcessingMode.TEXT_EXTRACTED || it.mode == ProcessingMode.HYBRID_DIAGRAM
@@ -177,16 +203,26 @@ object ConfidenceClassifier {
             alnumRatio >= minReadableRequired &&
             hasStructure
 
+        val cutOff = cropLooksCutOff(parsed)
+
         if (confident) {
-            val mode = if (useDiagram) {
+            val suspicion = sourceImageReason(parsed)
+            val attachPhoto = !useDiagram && suspicion != null && cutOff == null
+            val fullPhoto = cutOff != null
+            val mode = if (useDiagram || attachPhoto || fullPhoto) {
                 ProcessingMode.HYBRID_DIAGRAM
             } else {
                 ProcessingMode.TEXT_EXTRACTED
             }
-            val reason = if (useDiagram) {
-                "Confident ${parsed.questionType.name} extraction with diagram (mean=${formatPct(meanConfidence)}, p20=${formatPct(p20Confidence)})"
-            } else {
-                "Confident ${parsed.questionType.name} extraction (mean=${formatPct(meanConfidence)}, options=${parsed.options.size})"
+            val reason = when {
+                useDiagram ->
+                    "Confident ${parsed.questionType.name} extraction with diagram (mean=${formatPct(meanConfidence)}, p20=${formatPct(p20Confidence)})"
+                fullPhoto ->
+                    "Text extracted with full photo attached: $cutOff (mean=${formatPct(meanConfidence)}, options=${parsed.options.size})"
+                attachPhoto ->
+                    "Text extracted with question photo attached: $suspicion (mean=${formatPct(meanConfidence)}, options=${parsed.options.size})"
+                else ->
+                    "Confident ${parsed.questionType.name} extraction (mean=${formatPct(meanConfidence)}, options=${parsed.options.size})"
             }
             return ClassificationResult(
                 mode = mode,
@@ -195,7 +231,9 @@ object ConfidenceClassifier {
                 meanConfidence = meanConfidence,
                 minConfidence = p20Confidence,
                 reason = reason,
-                questionType = parsed.questionType
+                questionType = parsed.questionType,
+                attachFullImage = attachPhoto,
+                attachFullPhoto = fullPhoto
             )
         }
 
@@ -215,9 +253,50 @@ object ConfidenceClassifier {
             options = parsed.options,
             meanConfidence = meanConfidence,
             minConfidence = p20Confidence,
-            reason = "Fallback to original image: ${failureReasons.joinToString("; ")}",
-            questionType = parsed.questionType
+            reason = if (cutOff != null) {
+                "Fallback to full photo ($cutOff): ${failureReasons.joinToString("; ")}"
+            } else {
+                "Fallback to original image: ${failureReasons.joinToString("; ")}"
+            },
+            questionType = parsed.questionType,
+            attachFullPhoto = cutOff != null
         )
+    }
+
+    /** Why the card crop probably lost part of the question (stem or first options), or null. */
+    internal fun cropLooksCutOff(parsed: QuestionParser.ParseResult): String? {
+        if (parsed.questionType == QuestionType.MATCHING_DROPDOWN ||
+            parsed.questionType == QuestionType.SHORT_ANSWER ||
+            parsed.questionType == QuestionType.ESSAY_OR_CLOZE
+        ) return null
+        if (parsed.options.size < 2) return "only ${parsed.options.size} option(s) found"
+        val firstLabel = parsed.options.first().firstOrNull()?.uppercaseChar()
+        if (firstLabel != null && firstLabel != 'A' && firstLabel != '1' && parsed.options.first().getOrNull(1) == ')') {
+            return "options start at $firstLabel"
+        }
+        if (parsed.questionText.isBlank()) return "no question text"
+        return null
+    }
+
+    private val unreadableSymbolRegexes = listOf(
+        Regex("""\(\s*\?|\?\s*\)"""),                                   // "(Cos ?)": a glyph OCR could not read
+        Regex("""\(\s*\)"""),                                              // "()": the symbol vanished entirely
+        Regex("""\b(?:sin|cos|tan|cot|sec|cosec|log|ln)\s*[)/]""", RegexOption.IGNORE_CASE), // "(Sin )/"
+        Regex("""\uFFFD""")
+    )
+    private val optionLabelPrefixRegex = Regex("""^[A-Ha-h1-6]\)\s*""")
+
+    /** Why the typed text alone may mislead an answer-key reader, or null when it reads cleanly. */
+    internal fun sourceImageReason(parsed: QuestionParser.ParseResult): String? {
+        val texts = listOf(parsed.questionText) + parsed.options
+        if (texts.any { t -> unreadableSymbolRegexes.any { it.containsMatchIn(t) } }) {
+            return "symbols OCR could not read"
+        }
+        val bodies = parsed.options.map { opt ->
+            opt.replace(optionLabelPrefixRegex, "").lowercase().filter { it.isLetterOrDigit() }
+        }.filter { it.isNotEmpty() }
+        if (bodies.size != bodies.toSet().size) return "two options read identically"
+        return null
     }
 
     private fun overlapsVertically(lines: List<OcrLineResult>, diagramBox: RectBox): Boolean {

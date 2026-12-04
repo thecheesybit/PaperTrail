@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 /** Room database persisting projects, question pages, and generated PDF records. */
 @Database(
     entities = [ProjectEntity::class, QuestionPageEntity::class, GeneratedPdfEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class QScanDatabase : RoomDatabase() {
@@ -63,6 +63,12 @@ abstract class QScanDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MigrationSql.MIGRATION_4_5.forEach { db.execSQL(it) }
+            }
+        }
+
         /** Returns the singleton [QScanDatabase] instance for the application context. */
         fun getInstance(context: Context): QScanDatabase =
             instance ?: synchronized(this) {
@@ -71,7 +77,7 @@ abstract class QScanDatabase : RoomDatabase() {
                     QScanDatabase::class.java,
                     "qscan.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { instance = it }
             }

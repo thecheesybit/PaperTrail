@@ -125,7 +125,11 @@ data class QuestionPage(
     /** True when the user edited the text; cleared when OCR is re-run. */
     val userEdited: Boolean = false,
     /** Words the on-device spell corrector changed in [extractedQuestion]/[extractedOptions], in text order. */
-    val corrections: List<OcrCorrection> = emptyList()
+    val corrections: List<OcrCorrection> = emptyList(),
+    /** Moodle's own "Question N" read from the photo; drives PDF order and numbering when present. */
+    val sourceQuestionNumber: Int? = null,
+    /** Moodle "Marked out of" value as printed ("2.00"); empty when not visible. */
+    val sourceMarks: String = ""
 )
 
 /** Domain representation of a scan project grouping multiple question pages. */

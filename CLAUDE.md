@@ -55,6 +55,45 @@ All code, unit tests, and benchmark fixtures for `v2.1.0` are implemented, wired
 
 ---
 
+## v2.3.0 (Dec 2026): Moodle-faithful answer-key PDF
+
+Driven by `real_quiz_m2_1..9.jpg`: a 9-question mock retaken on 5 Dec, with WhatsApp copies of the user's photos and the user's v2.2.0 PDF. The target layout is Moodle's own "Attempt review" PDF.
+
+- **Text-anchored crop** (`domain/classifier/MoodlePageLayout.kt`, `data/pipeline/PageLayoutProbe.kt`): OCR the whole uncropped photo once and bound the question by Moodle landmarks:
+  - the left info box ("Question N / Not yet answered / Marked out of / Flag question");
+  - the "Time left/Hide" box;
+  - the right panel (Quiz navigation, number grid, Finish attempt, Webcam, plus scraps clipped at the edge);
+  - the Previous/Next page buttons.
+  It replaces the colour crop on the first pass only when the info box is found; re-runs keep the stored (possibly hand-edited) crop.
+- **Moodle numbers and marks**: `QuestionPageEntity.sourceQuestionNumber` / `sourceMarks` (Room v5, `MIGRATION_4_5`). `PdfQuestionOrder` sorts and labels the PDF by them ("Question 7 [Single Choice] (Marks: 2.00)"). Dedup uses equal Moodle numbers when both pages have one, so the same bank question asked twice stays twice.
+- **PDF layout**: options print as `a.`/`1.` like Moodle; True/False are unlabeled; no per-question "Direction:" lines; no yellow correction highlights.
+- **OcrPostCorrector**: never touches option rows or lines of 4 words or fewer (it had turned Moodle→Model, WebCT→Web, ATutor→Tutor, Jargons→Jargon). It fixes stray mid-word capitals ("commUnication").
+- **Parser**:
+  - keeps Moodle's "Q10." label in the stem and normalises its OCR ("QI0" → "Q10");
+  - strips debris before the label (": Q4.", "i Q6.");
+  - strips timer variants (`1:5530 Hde`, `1:55.36`, `lime lett`, clipped "Tirne");
+  - reads a wide "of" under the stem as the `______` blank and drops 1–2 letter scraps;
+  - reads `Ol.` as option 1;
+  - removes sidebar phrases glued onto lines.
+- **Capture**: the 64-bit picture-hash duplicate guard no longer blocks or holds auto-captures (`MoodleFrameAnalyzer.BLOCK_REPEATS_BY_PICTURE_HASH = false`). Different questions with the same layout hash 0–4 bits apart, which silently lost Q8 in the user's run.
+- Tests: `MoodlePageLayoutTest`, `PdfQuestionOrderTest`, plus additions to `AnswerKeyCaptureFixesTest` and `OcrPostCorrectorTest` (133 JVM tests).
+
+## v2.2.0 (Dec 2026) — answer-key reliability on laptop photos of the CET mock quiz
+
+Driven by `real_quiz_hd_q1..q4.jpg` (the user's 1600px photos) and `real_quiz_p1..p8.jpg`.
+
+- `QuizChrome.isTimerToggleButton`: a standalone `Hide`/`Hde`/`Show` OCR line is dropped (it used to lead stems: "Hide Q1. ...").
+- `QuestionParser`: tiny debris (<=3 chars, no label) between `Select one:` and the first option is dropped; fill-in-the-blank stems ending in "is/of/the/called/..." get ` ______` back (`withBlankMarker`); dotless radio-letter options (`Oa The ...`, `Ob A ...`) parse when they continue the a,b,c sequence.
+- `OcrPostCorrector`: a correction that would make a line identical to another line is reverted (was turning the distractor "Communicare" into a second "Communicate").
+- `ConfidenceClassifier`:
+  - `sourceImageReason`: unreadable symbols (`(Cos ?)`, `()`, `Sin )`) or two identical options -> HYBRID_DIAGRAM with the card photo attached (`attachFullImage`).
+  - `cropLooksCutOff`: <2 options, options starting at B/2, or an empty stem -> `attachFullPhoto`, a widened crop (`CropExpansion.expanded`, +max(12%, 45% card height) vertically, +8% horizontally). This catches faint cards the colour detector only half finds.
+  - Several fallback fragments with <=1 option each collapse into ONE page, so answer-key numbering stays right.
+- `PageProcessingCoordinator.saveFullPhoto` / `blockPaths` wire those images; `AgentInstructions` tell the AI the photo wins over typed text.
+- Unit tests: `AnswerKeyCaptureFixesTest`, `OcrCorrectorOptionGuardTest`.
+- No release keystore on the user's PC (Krishnansh); test builds ship as the `.debug` APK.
+- `benchmark/claude-bench.bat`: double-click runnable on Windows. It runs the unit tests, builds, runs the smoke test on the running emulator (fixtures filtered by `benchmark/results/only.txt`, default `real_quiz`) and pulls the report, JSON, PDF and enhanced crops into `benchmark/results/`. It uses the system `JAVA_HOME` (Temurin 17), not Android Studio's JBR 25.
+
 ## Next Steps (Future Sessions)
 
 - If you add new real-world quiz captures to `app/src/androidTest/assets/diag/` and `benchmark/groundtruth.json`, connect the tablet and run `.\benchmark\run-device-bench.ps1` (resolves wireless ADB mDNS endpoint).

@@ -68,12 +68,26 @@ class OcrPostCorrectorTest {
     fun `normalizes leading double caps like MUst and fixes onel`() {
         val result = corrector.correct(
             OcrResult(
-                lines = listOf(line("MUst be this onel")),
+                lines = listOf(line("MUst be this onel to answer the question")),
                 fullText = ""
             )
         )
-        assertEquals("Must be this one", result.ocrResult.lines[0].text)
+        assertEquals("Must be this one to answer the question", result.ocrResult.lines[0].text)
         assertEquals(listOf("Must", "one"), result.corrections.map { it.corrected })
+    }
+
+    @Test
+    fun `option rows and short lines are never corrected`() {
+        val result = corrector.correct(
+            OcrResult(
+                lines = listOf(line("Ob. MUst be this onel"), line("MUst be this onel"), line("Oa. Communicare")),
+                fullText = ""
+            )
+        )
+        assertEquals("Ob. MUst be this onel", result.ocrResult.lines[0].text)
+        assertEquals("MUst be this onel", result.ocrResult.lines[1].text)
+        assertEquals("Oa. Communicare", result.ocrResult.lines[2].text)
+        assertTrue(result.corrections.isEmpty())
     }
 
     @Test
