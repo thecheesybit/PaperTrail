@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.resyst.qscan.data.imaging.BurstPicker
 import com.resyst.qscan.data.imaging.MoodleFrameAnalyzer
 import com.resyst.qscan.data.imaging.DocumentCropDetector
 import com.resyst.qscan.data.imaging.GalleryImporter
@@ -494,6 +495,61 @@ class CaptureViewModel(
         }
     }
 
+    /**
+     * Handles an auto-capture burst: scores every shot's sharpness over the card, keeps the
+     * sharpest, deletes the rest, and sends the winner through [onAutoPhotoCaptured] (crop,
+     * blur guard, OCR queue) exactly like a single auto shot.
+     */
+    fun onAutoBurstCaptured(
+        shots: List<File>,
+        fallbackQuad: CropQuad?,
+        onReplaceOrExternalDropdownDone: () -> Unit
+    ) {
+        if (shots.isEmpty()) return
+        if (shots.size == 1) {
+            onAutoPhotoCaptured(shots.first(), fallbackQuad, onReplaceOrExternalDropdownDone)
+            return
+        }
+        // Set synchronously so a second auto trigger cannot slip in while the burst is scored.
+        _isDecodingShot.value = true
+        viewModelScope.launch(Dispatchers.Default) {
+            var handedOff = false
+            try {
+                val scores = shots.map { shot ->
+                    runCatching { scoreShotSharpness(shot, fallbackQuad) }.getOrDefault(-1f)
+                }
+                val bestIndex = BurstPicker.sharpestIndex(scores)
+                Log.i(TAG, "Burst sharpness ${scores.joinToString()} -> keeping shot ${bestIndex + 1}")
+                shots.forEachIndexed { index, shot ->
+                    if (index != bestIndex) fileManager.deleteFileIfExists(shot.absolutePath)
+                }
+                withContext(Dispatchers.Main) {
+                    handedOff = true
+                    onAutoPhotoCaptured(shots[bestIndex], fallbackQuad, onReplaceOrExternalDropdownDone)
+                }
+            } catch (ce: CancellationException) {
+                if (!handedOff) shots.forEach { fileManager.deleteFileIfExists(it.absolutePath) }
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "Burst scoring failed", t)
+                if (!handedOff) shots.forEach { fileManager.deleteFileIfExists(it.absolutePath) }
+                _errorMessage.value = t.message ?: "Unable to read captured images"
+            } finally {
+                if (!handedOff) _isDecodingShot.value = false
+            }
+        }
+    }
+
+    /** Laplacian variance over the card region of a small decode of [shot]; higher is sharper. */
+    private fun scoreShotSharpness(shot: File, quad: CropQuad?): Float {
+        val bitmap = decodePreviewBitmap(shot, BURST_SCORE_DIM)
+        try {
+            return qualityAnalyzer.analyze(bitmap, quad).laplacianVariance
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+    }
+
     /** A near-duplicate auto shot parked behind the "Capture anyway" action. */
     private data class HeldDuplicate(
         val rawFile: File,
@@ -869,6 +925,7 @@ class CaptureViewModel(
         const val EDIT_WINDOW_SECONDS = 5
         const val NEXT_COOLDOWN_SECONDS = 5
         private const val MAX_PREVIEW_DIM = 1200
+        private const val BURST_SCORE_DIM = 1000
         private const val AUTO_BANNER_DURATION_MS = 4_500L
         private const val WARNING_DURATION_MS = 4_000L
         private const val HELD_DUPLICATE_MS = 8_000L

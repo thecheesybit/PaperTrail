@@ -3,6 +3,7 @@ package com.resyst.qscan.ui.screens.capture
 import android.Manifest
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.view.MotionEvent
 import android.view.OrientationEventListener
 import android.view.Surface
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -115,6 +116,7 @@ import coil.compose.AsyncImage
 import com.resyst.qscan.data.imaging.AlignmentStatus
 import com.resyst.qscan.data.imaging.FrameGuidance
 import com.resyst.qscan.data.imaging.GalleryImporter
+import com.resyst.qscan.data.imaging.BurstPicker
 import com.resyst.qscan.data.imaging.MoodleFrameAnalyzer
 import com.resyst.qscan.di.AppContainer
 import com.resyst.qscan.ui.components.GalleryImportState
@@ -163,6 +165,7 @@ fun CaptureScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+    val focusController = remember(mainExecutor) { CameraFocusController(mainExecutor) }
 
     val project by viewModel.project.collectAsStateWithLifecycle()
     val pages by viewModel.pages.collectAsStateWithLifecycle()
@@ -265,8 +268,35 @@ fun CaptureScreen(
         }
     }
 
+    // Auto-capture: a quick burst of full-resolution shots; the sharpest one is kept.
+    val triggerBurstCapture: (ImageCapture, CropQuad?) -> Unit = { capture, fallbackQuad ->
+        if (!isWritingImage && !isDecodingShot && !viewModel.isDecodingShot.value && pendingCapture == null) {
+            isWritingImage = true
+            analyzer.markCapturedCooldown()
+            val targets = List(BurstPicker.BURST_SHOTS) { viewModel.createTargetFileForShot().second }
+            captureBurstToFiles(
+                imageCapture = capture,
+                targetFiles = targets,
+                executor = mainExecutor,
+                onDone = { saved, lastError ->
+                    isWritingImage = false
+                    if (saved.isEmpty()) {
+                        cameraError = lastError ?: "Photo capture failed"
+                    } else {
+                        viewModel.onAutoBurstCaptured(saved, fallbackQuad) {
+                            onFinishedToProject(projectId)
+                        }
+                    }
+                }
+            )
+        }
+    }
+
     val latestGuidanceHandler by rememberUpdatedState<(FrameGuidance) -> Unit> { guidance ->
         frameGuidance = guidance
+        guidance.refocusAt?.let { point ->
+            focusController.focusAtNormalized(point.x, point.y)
+        }
         if (guidance.shouldAutoCapture &&
             effectiveAutoCapture &&
             pendingDropdownPrompt == null &&
@@ -279,7 +309,7 @@ fun CaptureScreen(
         ) {
             val capture = imageCapture
             if (capture != null) {
-                triggerCapture(capture, true, guidance.detectedQuad)
+                triggerBurstCapture(capture, guidance.detectedQuad)
             }
         }
     }
@@ -294,6 +324,17 @@ fun CaptureScreen(
 
     LaunchedEffect(analyzer, effectiveAutoCapture) {
         analyzer.autoCaptureEnabled = effectiveAutoCapture
+    }
+
+    // While a focus sweep moves the lens, auto-capture waits; once it locks, capture may fire.
+    LaunchedEffect(analyzer, focusController) {
+        focusController.onSweepStarted = {
+            analyzer.focusBusyUntilMs =
+                System.currentTimeMillis() + MoodleFrameAnalyzer.FOCUS_SWEEP_TIMEOUT_MS
+        }
+        focusController.onSweepFinished = {
+            analyzer.focusBusyUntilMs = System.currentTimeMillis() + FOCUS_SETTLE_AFTER_LOCK_MS
+        }
     }
 
     LaunchedEffect(analyzer, knownHashes, dedupGuardEnabled, replacePageId, effectiveDropdownId) {
@@ -353,6 +394,7 @@ fun CaptureScreen(
             CameraPreviewHost(
                 lifecycleOwner = lifecycleOwner,
                 analyzer = analyzer,
+                focusController = focusController,
                 onCameraReady = { cam, capture ->
                     boundCamera = cam
                     imageCapture = capture
@@ -551,6 +593,7 @@ fun CaptureScreen(
 private fun CameraPreviewHost(
     lifecycleOwner: androidx.lifecycle.LifecycleOwner,
     analyzer: MoodleFrameAnalyzer,
+    focusController: CameraFocusController,
     onCameraReady: (Camera, ImageCapture) -> Unit,
     onCameraError: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -560,7 +603,15 @@ private fun CameraPreviewHost(
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-        }
+            // Tap anywhere on the preview to focus there and lock.
+            setOnTouchListener { view, event ->
+                if (event.action == MotionEvent.ACTION_UP) {
+                    focusController.focusAtViewPoint(event.x, event.y)
+                    view.performClick()
+                }
+                true
+            }
+        }.also { focusController.previewView = it }
     }
 
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
@@ -649,8 +700,11 @@ private fun CameraPreviewHost(
                 val analysisResolution = ResolutionSelector.Builder()
                     .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
                     .build()
+                // Minimize latency: the shutter fires at once instead of running its own focus and
+                // exposure pre-capture (focus is already locked by CameraFocusController).
                 val capture = ImageCapture.Builder()
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    .setJpegQuality(CAPTURE_JPEG_QUALITY)
                     .setResolutionSelector(captureResolution)
                     .setTargetRotation(initialRotation)
                     .build()
@@ -677,7 +731,12 @@ private fun CameraPreviewHost(
                     CameraSelector.DEFAULT_BACK_CAMERA,
                     useCaseGroupBuilder.build()
                 )
+                focusController.camera = camera
                 onCameraReady(camera, capture)
+                // Focus once at the centre and lock, so continuous autofocus never hunts.
+                previewView.postDelayed({
+                    if (!isDisposed) focusController.focusAtNormalized(0.5f, 0.5f)
+                }, INITIAL_FOCUS_DELAY_MS)
             } catch (t: Throwable) {
                 Log.e(CAMERA_TAG, "Unable to start camera", t)
                 onCameraError(t.message ?: "Unable to start camera")
@@ -691,6 +750,7 @@ private fun CameraPreviewHost(
 
         onDispose {
             isDisposed = true
+            focusController.camera = null
             activeCapture = null
             activeAnalysis = null
             runCatching { cameraProvider?.unbindAll() }
@@ -709,6 +769,45 @@ private const val VIEWPORT_MAX_ATTEMPTS = 40
 private const val VIEWPORT_RETRY_DELAY_MS = 50L
 private const val SECTOR_HALF_WIDTH_DEG = 45
 private const val ROTATION_HYSTERESIS_DEG = 20
+private const val INITIAL_FOCUS_DELAY_MS = 500L
+private const val FOCUS_SETTLE_AFTER_LOCK_MS = 80L
+private const val CAPTURE_JPEG_QUALITY = 95
+
+/**
+ * Takes [targetFiles].size photos one after another (each starts when the previous is saved) and
+ * reports the files that were written. A failed shot is skipped; the burst still finishes.
+ */
+private fun captureBurstToFiles(
+    imageCapture: ImageCapture,
+    targetFiles: List<File>,
+    executor: java.util.concurrent.Executor,
+    onDone: (saved: List<File>, lastError: String?) -> Unit
+) {
+    val saved = ArrayList<File>(targetFiles.size)
+    var lastError: String? = null
+    fun shoot(index: Int) {
+        if (index >= targetFiles.size) {
+            onDone(saved, lastError)
+            return
+        }
+        val file = targetFiles[index]
+        captureShotToFile(
+            imageCapture = imageCapture,
+            targetFile = file,
+            executor = executor,
+            onSaved = {
+                saved += file
+                shoot(index + 1)
+            },
+            onFailed = { message ->
+                file.delete()
+                lastError = message
+                shoot(index + 1)
+            }
+        )
+    }
+    shoot(0)
+}
 
 private fun captureShotToFile(
     imageCapture: ImageCapture,

@@ -30,7 +30,12 @@ data class FrameGuidance(
     val stabilityProgress: Float,
     val sharpnessScore: Float,
     val shouldAutoCapture: Boolean,
-    val countdownSeconds: Int? = null
+    val countdownSeconds: Int? = null,
+    /**
+     * When non-null, the screen should run one focus-and-lock at this normalized point
+     * (0..1 in the preview). Focus is locked, never continuous, so the lens does not hunt.
+     */
+    val refocusAt: PointF2? = null
 )
 
 /**
@@ -38,7 +43,12 @@ data class FrameGuidance(
  *
  * Detects the cool-blue Moodle question card (excluding the left gray sidebar), evaluates frame
  * centering and Laplacian-like edge sharpness, emits live directional guidance, and triggers
- * auto-capture once the frame remains stable and sharp.
+ * auto-capture as soon as the card is framed and steady (no countdown).
+ *
+ * Focus: the camera is focused once and locked (see CameraFocusController). This analyzer only
+ * asks for a new one-shot focus when the card stays blurry, instead of letting continuous
+ * autofocus hunt. The screen then takes a short burst and keeps the sharpest shot, so a
+ * slightly soft frame never blocks capture.
  */
 class MoodleFrameAnalyzer(
     private val qualityAnalyzer: ImageQualityAnalyzer = ImageQualityAnalyzer(),
@@ -57,6 +67,13 @@ class MoodleFrameAnalyzer(
     @Volatile
     var isPaused: Boolean = false
 
+    /**
+     * Wall-clock time until which a focus sweep may still be moving the lens. Auto-capture waits
+     * for it; the focus controller sets it when a sweep starts and clears it when the lens locks.
+     */
+    @Volatile
+    var focusBusyUntilMs: Long = 0L
+
     // Analysis-thread-only state.
     private var lastAnalyzedMs: Long = 0L
     private var lastCaptureTriggeredMs: Long = 0L
@@ -64,6 +81,8 @@ class MoodleFrameAnalyzer(
     private var lastCenterX: Float = -1f
     private var lastCenterY: Float = -1f
     private var duplicateSinceMs: Long = 0L
+    private var blurrySinceMs: Long = 0L
+    private var lastRefocusRequestMs: Long = 0L
 
     // Cross-thread request: set by callers, consumed on the analysis thread.
     @Volatile
@@ -155,6 +174,7 @@ class MoodleFrameAnalyzer(
         if (card == null) {
             stableSinceMs = 0L
             duplicateSinceMs = 0L
+            blurrySinceMs = 0L
             return FrameGuidance(
                 status = AlignmentStatus.NO_CARD,
                 message = "Screen not visible — point camera at Moodle",
@@ -220,18 +240,24 @@ class MoodleFrameAnalyzer(
             )
         }
 
-        val sharpness = computeRegionSharpness(bitmap, quad)
-        if (sharpness < MIN_SHARPNESS) {
-            stableSinceMs = 0L
-            return FrameGuidance(
-                status = AlignmentStatus.BLURRY,
-                message = "Camera blurred — hold steady to focus",
-                detectedQuad = quad,
-                stabilityProgress = 0f,
-                sharpnessScore = sharpness,
-                shouldAutoCapture = false
-            )
+        val centerX = (quad.topLeft.x + quad.topRight.x) * 0.5f
+        val centerY = (quad.topLeft.y + quad.bottomLeft.y) * 0.5f
+        val moved = lastCenterX >= 0f &&
+            (abs(centerX - lastCenterX) > MAX_CENTER_DRIFT || abs(centerY - lastCenterY) > MAX_CENTER_DRIFT)
+        lastCenterX = centerX
+        lastCenterY = centerY
+        if (moved || stableSinceMs == 0L) {
+            stableSinceMs = now
         }
+
+        val sharpness = computeRegionSharpness(bitmap, quad)
+        val isSharp = sharpness >= MIN_SHARPNESS
+        if (isSharp) {
+            blurrySinceMs = 0L
+        } else if (blurrySinceMs == 0L) {
+            blurrySinceMs = now
+        }
+        val refocusAt = pickRefocusPoint(now, isSharp, centerX, centerY)
 
         // A 64-bit picture hash cannot tell two Moodle questions with the same layout apart (real
         // CET photos of different questions hash 0-4 bits apart), so it must never stop a capture.
@@ -253,46 +279,47 @@ class MoodleFrameAnalyzer(
                     detectedQuad = quad,
                     stabilityProgress = 0f,
                     sharpnessScore = sharpness,
-                    shouldAutoCapture = false
+                    shouldAutoCapture = false,
+                    refocusAt = refocusAt
                 )
             }
         }
         duplicateSinceMs = 0L
 
-        val centerX = (quad.topLeft.x + quad.topRight.x) * 0.5f
-        val centerY = (quad.topLeft.y + quad.bottomLeft.y) * 0.5f
-        val moved = lastCenterX >= 0f &&
-            (abs(centerX - lastCenterX) > MAX_CENTER_DRIFT || abs(centerY - lastCenterY) > MAX_CENTER_DRIFT)
-        lastCenterX = centerX
-        lastCenterY = centerY
-
+        val focusSettled = now >= focusBusyUntilMs
         val cooldownDone = now - lastCaptureTriggeredMs >= CAPTURE_COOLDOWN_MS
         if (!autoCaptureEnabled || !cooldownDone) {
             stableSinceMs = 0L
             return FrameGuidance(
-                status = AlignmentStatus.ALIGNING,
-                message = if (autoCaptureEnabled) "Preparing next scan..." else "Screen aligned · Tap shutter",
+                status = if (isSharp) AlignmentStatus.ALIGNING else AlignmentStatus.BLURRY,
+                message = when {
+                    !isSharp || !focusSettled -> "Focusing…"
+                    autoCaptureEnabled -> "Preparing next scan..."
+                    else -> "Screen aligned · Tap shutter"
+                },
                 detectedQuad = quad,
                 stabilityProgress = 0f,
                 sharpnessScore = sharpness,
-                shouldAutoCapture = false
+                shouldAutoCapture = false,
+                refocusAt = refocusAt
             )
         }
 
-        if (moved || stableSinceMs == 0L) {
-            stableSinceMs = now
-        }
+        // Fire as soon as the card is framed and steady. A sharp frame needs only a moment of
+        // steadiness; a frame the live check calls soft still fires after a short wait, because
+        // the burst keeps the sharpest of several full-resolution shots (and the blur guard still
+        // rejects a truly blurred one). This replaces the old 3-2-1 countdown that restarted
+        // every time autofocus hunted.
+        val steadyMs = (now - stableSinceMs).coerceAtLeast(0L)
+        val fire = refocusAt == null && focusSettled &&
+            ((isSharp && steadyMs >= FIRE_STEADY_MS) || steadyMs >= FORCE_FIRE_STEADY_MS)
 
-        val elapsed = (now - stableSinceMs).coerceAtLeast(0L)
-        val progress = (elapsed.toFloat() / COUNTDOWN_TOTAL_MS.toFloat()).coerceIn(0f, 1f)
-        val locked = elapsed >= COUNTDOWN_TOTAL_MS
-
-        if (locked) {
+        if (fire) {
             lastCaptureTriggeredMs = now
             stableSinceMs = 0L
             return FrameGuidance(
                 status = AlignmentStatus.LOCKED,
-                message = "Capturing full frame...",
+                message = "Capturing…",
                 detectedQuad = quad,
                 stabilityProgress = 1f,
                 sharpnessScore = sharpness,
@@ -301,20 +328,34 @@ class MoodleFrameAnalyzer(
             )
         }
 
-        val remainingSec = when {
-            elapsed < COUNTDOWN_STEP_MS -> 3
-            elapsed < COUNTDOWN_STEP_MS * 2 -> 2
-            else -> 1
-        }
+        val target = if (isSharp) FIRE_STEADY_MS else FORCE_FIRE_STEADY_MS
         return FrameGuidance(
-            status = AlignmentStatus.ALIGNING,
-            message = "Screen aligned · Capturing in $remainingSec",
+            status = if (isSharp) AlignmentStatus.ALIGNING else AlignmentStatus.BLURRY,
+            message = if (isSharp && focusSettled) "Screen aligned · Hold still" else "Focusing…",
             detectedQuad = quad,
-            stabilityProgress = progress,
+            stabilityProgress = (steadyMs.toFloat() / target.toFloat()).coerceIn(0f, 1f),
             sharpnessScore = sharpness,
             shouldAutoCapture = false,
-            countdownSeconds = remainingSec
+            countdownSeconds = null,
+            refocusAt = refocusAt
         )
+    }
+
+    /**
+     * Returns the card centre when a fresh one-shot focus is due: the card has looked soft for
+     * [REFOCUS_AFTER_BLUR_MS], and no focus was requested in the last [REFOCUS_MIN_INTERVAL_MS].
+     * Otherwise null, so a locked lens is left alone.
+     */
+    private fun pickRefocusPoint(now: Long, isSharp: Boolean, centerX: Float, centerY: Float): PointF2? {
+        if (isSharp || blurrySinceMs == 0L) return null
+        if (now - blurrySinceMs < REFOCUS_AFTER_BLUR_MS) return null
+        if (now - lastRefocusRequestMs < REFOCUS_MIN_INTERVAL_MS) return null
+        if (now < focusBusyUntilMs) return null
+        lastRefocusRequestMs = now
+        blurrySinceMs = now
+        // Hold auto-capture until the controller reports the lens has locked (or this expires).
+        focusBusyUntilMs = now + FOCUS_SWEEP_TIMEOUT_MS
+        return PointF2(centerX.coerceIn(0.05f, 0.95f), centerY.coerceIn(0.05f, 0.95f))
     }
 
     /**
@@ -386,7 +427,15 @@ class MoodleFrameAnalyzer(
         private const val MAX_CARD_AREA = 0.92f
         private const val MIN_SHARPNESS = 0.03f
         private const val MAX_CENTER_DRIFT = 0.035f
-        private const val COUNTDOWN_STEP_MS = 520L
-        private const val COUNTDOWN_TOTAL_MS = 1_560L
+        /** Steady time before a sharp, framed card is captured. */
+        const val FIRE_STEADY_MS = 280L
+        /** Steady time before a card the live check calls soft is captured anyway (burst picks). */
+        const val FORCE_FIRE_STEADY_MS = 1_400L
+        /** How long the card must look soft before one new focus sweep is requested. */
+        const val REFOCUS_AFTER_BLUR_MS = 650L
+        /** Minimum gap between two focus sweeps, so the lens never hunts in a loop. */
+        const val REFOCUS_MIN_INTERVAL_MS = 2_500L
+        /** Upper bound on one focus sweep; auto-capture waits at most this long for the lock. */
+        const val FOCUS_SWEEP_TIMEOUT_MS = 1_500L
     }
 }

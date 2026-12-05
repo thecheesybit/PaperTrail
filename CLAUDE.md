@@ -99,3 +99,12 @@ Driven by `real_quiz_hd_q1..q4.jpg` (the user's 1600px photos) and `real_quiz_p1
 - If you add new real-world quiz captures to `app/src/androidTest/assets/diag/` and `benchmark/groundtruth.json`, connect the tablet and run `.\benchmark\run-device-bench.ps1` (resolves wireless ADB mDNS endpoint).
 - Clean up `D:\pdf-ocr-baseline` worktree once no longer needed for before/after comparisons.
 - For future releases beyond `v2.1.0`, increment `versionCode` and `versionName` in `app/build.gradle.kts`, sign with `keystore/papertrail-release.jks`, generate `version.json` via `scripts/make-version-json.ps1`, and publish a GitHub Release so existing installs auto-update in place.
+
+## v2.3.1 — capture without focus hunting (5 Dec 2026)
+
+- Problem: on the user's phone continuous autofocus kept hunting on the lit screen. Every hunt made the live sharpness check fail, which reset the 3-2-1 countdown, so auto-capture looped for seconds.
+- `CameraFocusController` (ui/screens/capture): one-shot `FocusMeteringAction` (AF+AE, `disableAutoCancel`) at the preview centre 500 ms after binding; this switches CameraX from continuous AF to a locked lens. Tap on the preview focuses there. `onSweepStarted/Finished` set `MoodleFrameAnalyzer.focusBusyUntilMs` so capture waits for the lock.
+- `MoodleFrameAnalyzer`: countdown removed. Fires when framed and steady for `FIRE_STEADY_MS` (280 ms) if sharp, or `FORCE_FIRE_STEADY_MS` (1.4 s) if the live check calls it soft. Asks for one refocus (`FrameGuidance.refocusAt`) after `REFOCUS_AFTER_BLUR_MS` (650 ms) of blur, at most every `REFOCUS_MIN_INTERVAL_MS` (2.5 s).
+- Auto route takes `BurstPicker.BURST_SHOTS` (3) photos back to back (`captureBurstToFiles`); `CaptureViewModel.onAutoBurstCaptured` scores Laplacian variance over the live card quad on a 1000 px decode, keeps the best (`BurstPicker.sharpestIndex`), deletes the others and calls `onAutoPhotoCaptured`. Manual shutter stays single-shot.
+- `ImageCapture` now uses `CAPTURE_MODE_MINIMIZE_LATENCY` (JPEG quality 95) so takePicture does not run its own AF/AE pre-capture.
+- Tests: `BurstPickerTest`.

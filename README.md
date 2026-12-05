@@ -1,6 +1,6 @@
 # PaperTrail
 
-PaperTrail is an Android app (package `com.resyst.qscan`, version 2.3.0) that turns photos of exam and quiz screens, especially Moodle quizzes, into clean, AI-readable PDFs. You capture each question with the camera or import it from the gallery. The app crops, enhances and reads it on the device with ML Kit, parses the stem and options, and exports a flow-packed A4 PDF with real, selectable text. Questions whose text cannot be read reliably fall back to the cropped image.
+PaperTrail is an Android app (package `com.resyst.qscan`, version 2.3.1) that turns photos of exam and quiz screens, especially Moodle quizzes, into clean, AI-readable PDFs. You capture each question with the camera or import it from the gallery. The app crops, enhances and reads it on the device with ML Kit, parses the stem and options, and exports a flow-packed A4 PDF with real, selectable text. Questions whose text cannot be read reliably fall back to the cropped image.
 
 Repository: https://github.com/thecheesybit/PaperTrail
 
@@ -262,6 +262,13 @@ Instrumented: `app/src/androidTest/.../PaperTrailDiagnosticSmokeTest.kt` runs th
 More updater cases are in [docs/SELF-UPDATE.md](docs/SELF-UPDATE.md).
 
 ## Changelog
+
+### 2.3.1 (versionCode 6)
+
+- Fixed: the camera no longer hunts for focus. Focus is set once when the camera opens and then locked. It is only re-run when the question card stays blurry, at most once every 2.5 seconds. You can also tap the preview to focus at that spot.
+- Changed: auto-capture fires as soon as the question is framed and steady (about a quarter of a second). The 3-2-1 countdown is gone, so focus changes can no longer restart it.
+- Added: each auto-capture takes a burst of 3 full-resolution photos and keeps the sharpest one. The blur guard still rejects a shot that is blurred in all three.
+- Changed: the shutter uses the fast capture mode, so it no longer runs its own focus step before each photo. Manual shots are still a single photo.
 
 ### 2.3.0 (versionCode 5)
 
